@@ -23,6 +23,11 @@ vi.mock("@/lib/api", () => ({
     zhixuSendCode: (...args: unknown[]) => sendCodeMock(...args),
     zhixuRegister: (...args: unknown[]) => registerMock(...args),
     zhixuLogin: (...args: unknown[]) => zhixuLoginMock(...args),
+    zhixuRegisterPolicy: vi.fn().mockResolvedValue({
+      captcha_provider: "none",
+      captcha: null,
+      email_verification_required: true,
+    }),
   },
 }))
 
