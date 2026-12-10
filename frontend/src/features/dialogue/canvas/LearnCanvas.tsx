@@ -55,6 +55,7 @@ import {
   type LearnLevel,
 } from "./learn/logic"
 import type { CanvasCommonProps, DocLite } from "./types"
+import { examPaperApi } from "@/features/exam-papers/examPaperApi"
 import type { StudyPlanListItem } from "@/features/study/types"
 
 export type LearnCanvasProps = CanvasCommonProps & { activeDocId?: string }
@@ -95,6 +96,7 @@ export function LearnCanvas({
   const navigate = useNavigate()
   const [view, setView] = useState<View>("docs")
   const [activeDoc, setActiveDoc] = useState<DocLite | null>(null)
+  const [examDocIds, setExamDocIds] = useState<Set<string>>(new Set())
 
   const [chapters, setChapters] = useState<LearnChapter[]>([])
   const [chaptersStatus, setChaptersStatus] = useState("")
@@ -130,12 +132,34 @@ export function LearnCanvas({
   const appliedActiveDocRef = useRef<string | null>(null)
 
   // 演示资料只用于展示画布能力，不进入「我的学习资料」列表，避免把演示数据当成用户的书。
+  // 某些设备/旧数据里 documents 没带 material_kind；用试卷列表兜底，
+  // 否则试卷会混进「学习资料」并被当成普通 PDF。
+  useEffect(() => {
+    if (docsAreDemo) return
+    let cancelled = false
+    examPaperApi
+      .list()
+      .then((res) => {
+        if (cancelled) return
+        setExamDocIds(new Set((res.papers ?? []).map((paper) => paper.document_id || paper.id)))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [docsAreDemo, docs.length])
+
   const sortedDocs = useMemo(
     () =>
       docsAreDemo
         ? []
-        : sortDocsByRecent(docs.filter((doc) => doc.materialKind !== "exam_paper")),
-    [docs, docsAreDemo],
+        : sortDocsByRecent(
+            docs.filter(
+              (doc) =>
+                doc.materialKind !== "exam_paper" && !examDocIds.has(doc.id),
+            ),
+          ),
+    [docs, docsAreDemo, examDocIds],
   )
 
   // 画布卸载/切章时让在途的目录请求与计划轮询失效
