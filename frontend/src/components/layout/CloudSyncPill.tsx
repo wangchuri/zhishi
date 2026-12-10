@@ -1,7 +1,8 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { Cloud, CloudOff, Loader2, LogOut, RefreshCw, Settings } from "lucide-react"
+import { Cloud, CloudOff, Coins, Loader2, LogOut, RefreshCw, Settings } from "lucide-react"
 import { useAuth } from "@/context/AuthContext"
+import { authApi } from "@/lib/api"
 import { useSyncStatus, type CloudSyncVisualState } from "@/context/SyncStatusContext"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Button } from "@/components/ui/button"
@@ -38,6 +39,25 @@ export function CloudSyncPill({
   const { zhixu, syncStatus, syncing, lastError, state, lastSyncLabel, triggerSync } =
     useSyncStatus()
   const [open, setOpen] = useState(false)
+  const [points, setPoints] = useState<{ balance: number; available: number; frozen_amount: number; display_balance: number; currency: string; recent_7d_daily_avg_spend?: number } | null>(null)
+  const [pointsError, setPointsError] = useState("")
+
+  useEffect(() => {
+    if (!open || !zhixu?.logged_in) return
+    let cancelled = false
+    setPointsError("")
+    void authApi
+      .points()
+      .then((data) => {
+        if (!cancelled) setPoints(data)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setPointsError(err instanceof Error ? err.message : "积分信息不可用")
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, zhixu?.logged_in])
 
   const pending = syncStatus?.pending ?? 0
   const pillText =
@@ -56,7 +76,7 @@ export function CloudSyncPill({
           )}
         >
           <div className="relative flex size-9 shrink-0 items-center justify-center rounded-full border-2 border-surface bg-primary-soft text-small font-bold text-primary">
-            {user?.nickname?.charAt(0) || "?"}
+            {(user?.nickname || user?.email || "?").charAt(0)}
             <span
               data-sync-dot={collapsed ? state : undefined}
               className={cn(
@@ -123,6 +143,22 @@ export function CloudSyncPill({
             <span className="text-ink-soft">待上传</span>
             <span className="text-ink tabular-nums">{syncStatus ? `${pending} 条` : "—"}</span>
           </div>
+          <div className="flex items-center justify-between gap-2 border-t border-line-light pt-1">
+            <span className="inline-flex items-center gap-1 text-ink-soft">
+              <Coins className="h-3 w-3" />
+              积分余额
+            </span>
+            <span className="text-ink tabular-nums">
+              {points ? Math.round(points.display_balance ?? points.available ?? points.balance) : "—"}
+            </span>
+          </div>
+          {points?.recent_7d_daily_avg_spend != null ? (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-ink-tertiary">
+              <span>近 7 天日均消耗</span>
+              <span className="tabular-nums">{Math.round(points.recent_7d_daily_avg_spend)}</span>
+            </div>
+          ) : null}
+          {pointsError ? <div className="text-[11px] text-danger">{pointsError}</div> : null}
         </div>
 
         {lastError && (

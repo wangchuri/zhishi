@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useNavigate } from "react-router-dom"
-import { Brain, FolderPlus, Loader2, Library, Play, Upload } from "lucide-react"
+import { useNavigate, useSearchParams } from "react-router-dom"
+import { Brain, FolderPlus, Loader2, Library, Play, Trash2, Upload } from "lucide-react"
 import { AppShell } from "@/components/layout/AppShell"
 import { PageHeader } from "@/components/blocks/PageHeader"
 import { EmptyState } from "@/components/ui/empty-state"
@@ -29,11 +29,28 @@ import { toast } from "sonner"
 import { QuizBookCard, type BookCardStats } from "./QuizBookCard"
 import { QuizGroupCard } from "./QuizGroupCard"
 import { QuestionGenJobsBanner } from "./QuestionGenJobsBanner"
-import { ParsingTasksBanner } from "./ParsingTasksBanner"
 import type { DocumentGroupItem, KnowledgeDoc, QuestionGenJob } from "@/types"
+import { examPaperApi, type ExamPaperSummary } from "@/features/exam-papers/examPaperApi"
+import {
+  listPendingUploads,
+  removePendingUploadsByName,
+  subscribePendingUploads,
+  type PendingUpload,
+} from "@/features/knowledge-base/pendingUploads"
 
 export function QuizBookListPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tab = searchParams.get("tab") === "papers" ? "papers" : "materials"
+  const setTab = (value: "materials" | "papers") => {
+    const next = new URLSearchParams(searchParams)
+    if (value === "papers") next.set("tab", "papers")
+    else next.delete("tab")
+    setSearchParams(next, { replace: true })
+  }
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>(() => listPendingUploads())
+  const [papers, setPapers] = useState<ExamPaperSummary[]>([])
+  const [papersLoading, setPapersLoading] = useState(false)
   const {
     collections,
     selectedCollectionId,
@@ -48,13 +65,23 @@ export function QuizBookListPage() {
   usePageSync(["kb_collections", "documents", "document_segments"])
   useEffect(() => onPageSynced(() => refreshDocuments()), [refreshDocuments])
 
+  // 上传页在另一个路由，回到资料页后可能刚好还没入库/还没同步过来；
+  // 资料页保持轻量轮询，新资料和「入库中」状态能自动出现，不需要手动刷新。
+  useEffect(() => {
+    if (tab !== "materials") return
+    const timer = window.setInterval(() => {
+      void refreshDocuments(true)
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [tab, refreshDocuments])
+
   const [statsMap, setStatsMap] = useState<Record<string, BookCardStats>>({})
   const [loadingStats, setLoadingStats] = useState(false)
   const [genJobs, setGenJobs] = useState<QuestionGenJob[]>([])
   const [statsEpoch, setStatsEpoch] = useState(0)
   const [ongoingCount, setOngoingCount] = useState(0)
   const hadJobsRef = useRef(false)
-  const [deleteTarget, setDeleteTarget] = useState<KnowledgeDoc | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const [reparseTarget, setReparseTarget] = useState<KnowledgeDoc | null>(null)
@@ -96,6 +123,7 @@ export function QuizBookListPage() {
         return next
       })
       await refreshDocuments()
+      examPaperApi.list().then((res) => setPapers(res.papers ?? [])).catch(() => {})
       setStatsEpoch((n) => n + 1)
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : "删除失败，请稍后重试")
@@ -138,8 +166,70 @@ export function QuizBookListPage() {
     }
   }
 
+  useEffect(() => {
+    if (tab !== "papers") return
+    let cancelled = false
+    let first = true
+    const load = () => {
+      examPaperApi
+        .list()
+        .then((res) => {
+          if (!cancelled) setPapers(res.papers ?? [])
+        })
+        .catch(() => {
+          if (!cancelled && first) setPapers([])
+        })
+        .finally(() => {
+          if (!cancelled && first) {
+            first = false
+            setPapersLoading(false)
+          }
+        })
+    }
+    setPapersLoading(true)
+    load()
+    // 上传解析完成到试卷记录落库有延迟；停留试卷 tab 时轮询，避免“上传成功但列表没出现”。
+    const timer = window.setInterval(load, 3000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [tab])
+
+  useEffect(() => {
+    const sync = () => setPendingUploads(listPendingUploads())
+    const unsubscribe = subscribePendingUploads(sync)
+    sync()
+    return unsubscribe
+  }, [])
+
+  useEffect(() => {
+    // 只有「真实卡片已经可见」才移除占位：
+    // - 普通资料出现在资料列表；
+    // - 试卷出现在试卷列表。
+    // 不能一看到 documents 行就删：试卷行已入库但 exam_papers 还没落库时，
+    // 两个列表都可能暂时没有它，占位会被误删。
+    const visibleNames = [
+      ...documents
+        .filter((doc) => doc.material_kind !== "exam_paper")
+        .map((doc) => doc.name),
+      ...papers.flatMap((paper) => [paper.document_name || "", paper.title || ""]),
+    ].filter(Boolean)
+    if (visibleNames.length > 0) removePendingUploadsByName(visibleNames)
+    setPendingUploads((prev) => prev.filter((item) => !visibleNames.includes(item.name)))
+  }, [documents, papers])
+
+  // 只有一个「学习区」时，不再显示历史遗留的空「默认」分区。
+  const visibleCollections = useMemo(() => {
+    const studyCols = collections.filter((c) => c.zone !== "life")
+    const hasDefault = studyCols.some((c) => c.is_default)
+    return studyCols.filter((c) => !(hasDefault && c.name === "默认"))
+  }, [collections])
+
   const studyDocs = useMemo(() => {
-    return documents.filter((d) => d.zone !== "life" || !selectedCollection?.zone)
+    return documents.filter(
+      (d) => (d.zone !== "life" || !selectedCollection?.zone) && d.material_kind !== "exam_paper",
+    )
   }, [documents, selectedCollection])
 
   useEffect(() => {
@@ -230,6 +320,12 @@ export function QuizBookListPage() {
   return (
     <AppShell maxWidth={1180}>
       <PageHeader title="资料" subtitle="你的书本、题目都在这里">
+        {loadingStats ? (
+          <span className="inline-flex items-center gap-1.5 text-caption text-ink-tertiary">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            正在加载统计…
+          </span>
+        ) : null}
         <Button variant="secondary" size="md" onClick={() => setCreateOpen(true)} disabled={!selectedCollectionId}>
           <FolderPlus className="w-4 h-4 mr-2" strokeWidth={2} />
           新建资料组
@@ -240,7 +336,99 @@ export function QuizBookListPage() {
         </Button>
       </PageHeader>
 
-      {loadingCollections ? (
+      <div className="mb-4 inline-flex items-center gap-1 rounded-full border border-line-light bg-paper-2 p-1">
+        <button
+          type="button"
+          onClick={() => setTab("materials")}
+          className={
+            tab === "materials"
+              ? "h-8 rounded-full bg-surface px-4 text-caption font-medium text-primary shadow-sm"
+              : "h-8 rounded-full px-4 text-caption text-ink-soft hover:text-ink"
+          }
+        >
+          资料
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("papers")}
+          className={
+            tab === "papers"
+              ? "h-8 rounded-full bg-surface px-4 text-caption font-medium text-primary shadow-sm"
+              : "h-8 rounded-full px-4 text-caption text-ink-soft hover:text-ink"
+          }
+        >
+          试卷
+        </button>
+      </div>
+
+      {tab === "papers" ? (
+        papersLoading ? (
+          <div className="flex items-center justify-center gap-2 py-16 text-small text-ink-tertiary">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            加载试卷…
+          </div>
+        ) : papers.length === 0 && pendingUploads.length === 0 ? (
+          <EmptyState
+            icon={Library}
+            title="暂无试卷"
+            description="上传试卷资料，解析完成后会出现在这里。"
+            primaryAction={{ label: "去上传", onClick: () => navigate("/knowledge/upload") }}
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {pendingUploads.map((item) => (
+              <div
+                key={item.id}
+                className="flex items-start gap-3 rounded-2xl border border-line-soft bg-paper-2/70 px-4 py-3.5 opacity-80"
+                aria-busy="true"
+              >
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-paper-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-ink-disabled" strokeWidth={2} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-body font-medium text-ink-secondary">{item.name}</span>
+                  <span className="mt-0.5 block text-caption text-ink-tertiary">正在解析试卷…</span>
+                </span>
+              </div>
+            ))}
+            {papers.map((paper) => (
+              <div key={paper.document_id} className="group relative">
+                <button
+                  type="button"
+                  onClick={() => navigate(`/exam-papers/${encodeURIComponent(paper.document_id)}`)}
+                  className="flex w-full items-start gap-3 rounded-2xl border border-line-soft bg-paper px-4 py-3.5 pr-12 text-left transition-colors hover:border-sea/35 hover:bg-surface-soft"
+                >
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sea-subtle text-sea">
+                    <Library className="h-4 w-4" strokeWidth={2} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body font-medium text-ink">{paper.title}</span>
+                    <span className="mt-0.5 block text-caption text-ink-tertiary">
+                      {paper.document_name || paper.document_id}
+                    </span>
+                  </span>
+                  <span className="shrink-0 rounded-full bg-sea-subtle px-2 py-0.5 text-[10px] font-medium text-sea">
+                    试卷
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`删除试卷 ${paper.title}`}
+                  title="删除试卷"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setDeleteError(null)
+                    setDeleteTarget({ id: paper.document_id, name: paper.title })
+                  }}
+                  className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-md text-ink-disabled opacity-0 transition-colors hover:bg-danger-soft hover:text-danger group-hover:opacity-100 focus:opacity-100 sm:opacity-0"
+                >
+                  <Trash2 className="h-4 w-4" strokeWidth={2} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )
+      ) : loadingCollections ? (
         <div className="flex items-center justify-center py-20 text-ink-tertiary gap-2">
           <Loader2 className="w-5 h-5 animate-spin" />
           <span>加载中...</span>
@@ -275,14 +463,11 @@ export function QuizBookListPage() {
             </button>
           ) : null}
           <QuestionGenJobsBanner jobs={genJobs} />
-          <ParsingTasksBanner />
           {/* 分区 Tab：只列学习区。产品上不做「生活区」（资料一律归学习区），
               历史库里可能还残留 zone=life 的分区，这里过滤掉。 */}
-          {collections.filter((c) => c.zone !== "life").length > 1 && (
+          {visibleCollections.length > 1 && (
             <div className="inline-flex self-start w-fit max-w-full overflow-x-auto items-center gap-1 rounded-full border border-line-light bg-paper-2 p-1">
-              {collections
-                .filter((c) => c.zone !== "life")
-                .map((coll) => (
+              {visibleCollections.map((coll) => (
                   <button
                     key={coll.id}
                     type="button"
@@ -301,14 +486,22 @@ export function QuizBookListPage() {
             </div>
           )}
 
-          {loadingStats && (
-            <div className="flex items-center gap-2 text-small text-ink-tertiary">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>加载统计...</span>
-            </div>
-          )}
-
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            {pendingUploads.map((item) => (
+              <div
+                key={item.id}
+                className="rounded-2xl border border-line-soft bg-paper-2/70 p-3.5 opacity-80"
+                aria-busy="true"
+              >
+                <div className="flex h-28 items-center justify-center rounded-xl bg-paper-2">
+                  <Loader2 className="h-6 w-6 animate-spin text-ink-disabled" strokeWidth={2} />
+                </div>
+                <div className="mt-3 line-clamp-2 text-small font-medium text-ink-secondary">
+                  {item.name}
+                </div>
+                <div className="mt-1 text-caption text-ink-tertiary">正在解析…</div>
+              </div>
+            ))}
             {groups.map((g) => (
               <QuizGroupCard key={g.id} group={g} onClick={() => navigate(`/quiz/group/${g.id}`)} />
             ))}
@@ -321,7 +514,13 @@ export function QuizBookListPage() {
                     : doc
                 }
                 stats={statsMap[doc.id] ?? null}
-                onClick={() => navigate(`/quiz/doc/${doc.id}`)}
+                onClick={() =>
+                  navigate(
+                    doc.material_kind === "exam_paper"
+                      ? `/exam-papers/${encodeURIComponent(doc.id)}`
+                      : `/quiz/doc/${doc.id}`,
+                  )
+                }
                 onReparse={(e) => {
                   e.stopPropagation()
                   setReparseError(null)
@@ -331,7 +530,7 @@ export function QuizBookListPage() {
                 onDelete={(e) => {
                   e.stopPropagation()
                   setDeleteError(null)
-                  setDeleteTarget(doc)
+                  setDeleteTarget({ id: doc.id, name: doc.name })
                 }}
               />
             ))}
@@ -379,7 +578,7 @@ export function QuizBookListPage() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>确认删除资料？</AlertDialogTitle>
+            <AlertDialogTitle>确认删除？</AlertDialogTitle>
             <AlertDialogDescription>
               将永久删除「{deleteTarget?.name}」，包括原文、分段、图片、向量索引、题库、刷题记录、伴学对话与 Tip。此操作不可撤销。
             </AlertDialogDescription>

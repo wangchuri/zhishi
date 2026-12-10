@@ -236,6 +236,17 @@ export const authApi = {
   me() {
     return request<{ username: string }>("GET", "/api/v1/auth/me")
   },
+  points() {
+    return request<{
+      balance: number
+      available: number
+      frozen_amount: number
+      display_balance: number
+      currency: string
+      recent_7d_daily_avg_spend?: number
+      as_of?: string
+    }>("GET", "/api/v1/auth/me/points")
+  },
 
   // ─── 云端账号（zhixu）───────────────────────────────────
   /** 云端连接状态：服务器地址 + 已登录的邮箱 */
@@ -245,6 +256,13 @@ export const authApi = {
   /** 用 zhixu 账号登录（zhixu 拿邮箱当 username） */
   zhixuLogin(data: { username: string; password: string }) {
     return request<ZhixuLoginResult>("POST", "/api/v1/auth/zhixu/login", data)
+  },
+  /** 桌面端启动恢复：用本地持久化的 zhixu 凭据自动恢复登录态 */
+  zhixuDeviceSession() {
+    return request<{ ok: boolean; username: string; email: string; restored?: boolean }>(
+      "POST",
+      "/api/v1/auth/zhixu/device-session",
+    )
   },
   /** 注册 zhixu 账号（需要邮箱验证码）
    *
@@ -2405,6 +2423,8 @@ export type PluginPageSummary = {
   name: string
   title: string
   icon?: string | null
+  /** 侧栏分组：plugins（默认）/ main / learning */
+  nav?: string | null
 }
 
 /** 一个插件页面（含后端严格校验过的组件树） */

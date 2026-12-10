@@ -3,6 +3,7 @@ import * as pdfjsLib from "pdfjs-dist"
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url"
 import "pdfjs-dist/web/pdf_viewer.css"
 import { getApiBase } from "@/lib/api"
+import { PdfWordHover } from "./PdfWordHover"
 import { cn } from "@/lib/utils"
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -148,7 +149,7 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
     return () => observer.disconnect()
     // renderPage 用 ref 里的 pdf，不随渲染变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageCount])
+  }, [pageCount, zoomEpoch])
 
   useEffect(() => {
     onPageChange?.(currentPage)
@@ -194,6 +195,10 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
       textLayerDiv.innerHTML = ""
       textLayerDiv.style.width = `${Math.floor(viewport.width)}px`
       textLayerDiv.style.height = `${Math.floor(viewport.height)}px`
+      // pdf.js TextLayer 的 span font-size 是 calc(var(--scale-factor) * Npx)；
+      // 不设置这个变量时浏览器按默认字号画文字层，文字会比 canvas 大很多，
+      // 选中时就会看到一大团错位文字。
+      textLayerDiv.style.setProperty("--scale-factor", String(viewport.scale))
       const textContent = await page.getTextContent()
       const textLayer = new pdfjsLib.TextLayer({
         textContentSource: textContent,
@@ -236,11 +241,35 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
         ?.querySelector<HTMLElement>(`[data-page-placeholder="${currentPage}"]`)
         ?.scrollIntoView({ block: "start" })
     }, 120)
-    // 只在缩放变化时跑
+    // 缩放变化或画布宽度变化时回到当前页
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zoom])
+  }, [zoom, zoomEpoch])
 
   /** 改缩放：换档后重挂页列表（canvas 必须按新尺寸重画） */
+  // 画布拖宽/拖窄时重新渲染，避免 canvas 被 CSS 拉伸变糊或旁边留白
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root || !pageCount) return
+    let width = root.clientWidth
+    let timer: number | undefined
+    const observer = new ResizeObserver(() => {
+      const next = root.clientWidth
+      if (Math.abs(next - width) < 8) return
+      width = next
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        renderedRef.current.clear()
+        renderingRef.current.clear()
+        setZoomEpoch((n) => n + 1)
+      }, 140)
+    })
+    observer.observe(root)
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [pageCount])
+
   const changeZoom = (next: number) => {
     const clamped = Math.min(2, Math.max(0.5, Math.round(next * 100) / 100))
     if (clamped === zoom) return
@@ -282,7 +311,8 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
   const placeholderHeight = Math.max(400, pageHeight)
 
   return (
-    <div className={cn("relative", className)} data-tip-doc={docId || undefined}>
+    <PdfWordHover>
+      <div className={cn("relative", className)} data-tip-doc={docId || undefined}>
       {/* 顶部工具条：页码 + 跳转（外部已有时不重复渲染） */}
       {!hideToolbar && (
       <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-line-light bg-paper/95 px-3 py-1.5 backdrop-blur">
@@ -351,9 +381,10 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
           <div
             key={pageNo}
             data-page-placeholder={pageNo}
-            className="relative bg-white shadow-[0_1px_3px_rgba(0,0,0,0.12)]"
+            className="relative overflow-hidden bg-white shadow-[0_1px_3px_rgba(0,0,0,0.12)]"
             style={{
-              width: `${Math.round(860 * zoom)}px`,
+              // 1 = 适应宽度：跟着画布宽度一起变；放大时按百分比横向溢出
+              width: `${Math.round(zoom * 100)}%`,
               maxWidth: zoom <= 1 ? "100%" : "none",
               flexShrink: 0,
               aspectRatio: `${pageSize.width} / ${pageSize.height}`,
@@ -365,7 +396,7 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
             <div
               data-pdf-text-layer
               data-page={pageNo}
-              className="textLayer absolute inset-0 select-text"
+              className="textLayer absolute inset-0 select-text overflow-hidden"
             />
             <div className="absolute bottom-1 right-2 text-caption text-ink-disabled">
               {pageNo}
@@ -373,7 +404,8 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
           </div>
         ))}
       </div>
-    </div>
+      </div>
+    </PdfWordHover>
   )
 }
 

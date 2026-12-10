@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useAuth } from "@/context/AuthContext"
-import { analyticsApi, tasksApi, profileApi } from "@/lib/api"
+import { analyticsApi, authApi, tasksApi, profileApi } from "@/lib/api"
 import { onPageSynced, usePageSync } from "@/hooks/usePageSync"
 import { formatAccuracy } from "@/lib/utils"
 import { isTodayTasksSnapshot, noticeTodayTasks, TASKS_EVENT } from "@/lib/taskNotify"
@@ -77,8 +77,12 @@ export function DashboardPage() {
 
   useEffect(() => {
     let cancelled = false
-    profileApi
-      .get()
+    // 新设备/独立 APK 登录后本地档案还是 pending，直接查会误跳新手引导。
+    // 先拉一次 user_profiles + goals，再决定是否真的需要引导。
+    authApi
+      .zhixuPull(["user_profiles", "goals"])
+      .catch(() => null)
+      .then(() => profileApi.get())
       .then((profile) => {
         if (cancelled) return
         if (!profile.has_goal && profile.onboarding_status !== "completed") {

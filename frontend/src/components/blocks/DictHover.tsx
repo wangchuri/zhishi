@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils"
 import { speakText, stopSpeaking } from "@/lib/speech"
 import { lookupDict, peekDict, type EnglishDictEntry } from "@/lib/englishDict"
 import { useEnglishDictAvailable } from "@/lib/dictAvailability"
+import { WordDeckButton } from "./WordDeckButton"
 
 /**
  * 给一段已经渲染好的 Markdown 内容加「单词悬停查词」。
@@ -49,6 +50,7 @@ export const DictHover = memo(function DictHover({
   const [loading, setLoading] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [speakFailed, setSpeakFailed] = useState(false)
+
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const tipRef = useRef<HTMLSpanElement | null>(null)
@@ -221,7 +223,8 @@ export const DictHover = memo(function DictHover({
     [dictAvailable, hover?.word, open, toggleSpeak],
   )
 
-  const showEntry = entry && hover && entry.word === hover.word ? entry : null
+  const showEntry =
+    entry && hover && entry.word.toLowerCase() === hover.word.toLowerCase() ? entry : null
   const meanings = showEntry?.meanings ?? []
 
   const tooltip =
@@ -270,6 +273,13 @@ export const DictHover = memo(function DictHover({
                   ? "查询中…"
                   : "没查到释义（可以点一下听发音）"}
             </span>
+            {meanings.length > 0 ? (
+              <WordDeckButton
+                word={hover.word}
+                phonetic={showEntry?.phonetic}
+                meanings={meanings}
+              />
+            ) : null}
             {speakFailed ? (
               <span className="mt-0.5 block text-caption text-ink-tertiary">
                 当前设备不支持发音
