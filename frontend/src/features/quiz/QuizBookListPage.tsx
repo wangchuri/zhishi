@@ -51,6 +51,7 @@ export function QuizBookListPage() {
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>(() => listPendingUploads())
   const [papers, setPapers] = useState<ExamPaperSummary[]>([])
   const [papersLoading, setPapersLoading] = useState(false)
+  const [examDocIds, setExamDocIds] = useState<Set<string>>(new Set())
   const {
     collections,
     selectedCollectionId,
@@ -166,6 +167,21 @@ export function QuizBookListPage() {
     }
   }
 
+  // 资料接口某些设备/旧数据不带 material_kind；试卷列表兜底，避免试卷混在资料里。
+  useEffect(() => {
+    let cancelled = false
+    examPaperApi
+      .list()
+      .then((res) => {
+        if (cancelled) return
+        setExamDocIds(new Set((res.papers ?? []).map((paper) => paper.document_id || paper.id)))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   useEffect(() => {
     if (tab !== "papers") return
     let cancelled = false
@@ -228,9 +244,12 @@ export function QuizBookListPage() {
 
   const studyDocs = useMemo(() => {
     return documents.filter(
-      (d) => (d.zone !== "life" || !selectedCollection?.zone) && d.material_kind !== "exam_paper",
+      (d) =>
+        (d.zone !== "life" || !selectedCollection?.zone) &&
+        d.material_kind !== "exam_paper" &&
+        !examDocIds.has(d.id),
     )
-  }, [documents, selectedCollection])
+  }, [documents, selectedCollection, examDocIds])
 
   useEffect(() => {
     if (studyDocs.length === 0) {
