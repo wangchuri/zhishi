@@ -3,11 +3,13 @@ import { Link, Navigate, useNavigate } from "react-router-dom"
 import { AlertCircle, CheckCircle2, Loader2, UserPlus } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
-import { authApi, isServerConfigured } from "@/lib/api"
+import { authApi, isServerConfigured, type ZhixuRegisterPolicy } from "@/lib/api"
 import { humanizeError } from "@/lib/errors"
 import { BRAND_CONFIG } from "@/lib/brand"
 import { useAuth } from "@/context/AuthContext"
 import { AppLogo } from "@/components/layout/AppLogo"
+import { hasFullWidthChars, PasswordField } from "./PasswordField"
+import { RegisterCaptcha, type CaptchaValue } from "./RegisterCaptcha"
 import {
   AUTH_BUTTON_CLASS,
   AUTH_INPUT_CLASS,
@@ -39,6 +41,12 @@ export function RegisterPage() {
   const [countdown, setCountdown] = useState(0)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
+  /** 云端注册策略（决定要不要人机校验、用哪种）；拿不到不阻断，交给云端兜底 */
+  const [policy, setPolicy] = useState<ZhixuRegisterPolicy | null>(null)
+  const [policyError, setPolicyError] = useState("")
+  const [captchaValue, setCaptchaValue] = useState<CaptchaValue>({})
+  /** 递增即让验证码控件重置（注册失败换一张，防重放） */
+  const [captchaReset, setCaptchaReset] = useState(0)
 
   // 倒计时：每秒减一，归零后按钮恢复可点
   useEffect(() => {
@@ -46,6 +54,23 @@ export function RegisterPage() {
     const timer = window.setTimeout(() => setCountdown((n) => n - 1), 1000)
     return () => window.clearTimeout(timer)
   }, [countdown])
+
+  // 注册策略：每次进页面都重新取，不缓存（provider / site_key 都可能被云端换）
+  useEffect(() => {
+    let cancelled = false
+    authApi
+      .zhixuRegisterPolicy()
+      .then((data) => {
+        if (!cancelled) setPolicy(data)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setPolicyError(humanizeError(err, { context: "auth" }).message)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   if (!isServerConfigured()) return <Navigate to="/setup" replace />
   if (authPhase === "authed") return <Navigate to="/" replace />
@@ -82,9 +107,25 @@ export function RegisterPage() {
     }
     if (!EMAIL_RE.test(mail)) return setError("邮箱格式不对")
     if (password.length < 6) return setError("密码至少 6 位")
+    // 全角符号在密码里与半角不等价，注册时存进去、之后自己都复现不出来
+    if (hasFullWidthChars(password)) {
+      return setError("密码里含全角符号，已切换明文显示，请改成半角后重试")
+    }
     if (password !== confirm) return setError("两次输入的密码不一致")
     // 服务端会以 422 ADULT_CONFIRM_REQUIRED 拒绝，前端先拦一次，省一次请求
     if (!adult) return setError("请先确认已年满 18 周岁")
+
+    // 人机校验：云端要求就必须过（BUG-20261210-01），不在前端做任何「跳过」
+    const captchaCfg = policy?.captcha
+    const provider = (captchaCfg?.provider || "").toLowerCase()
+    if (captchaCfg?.enabled) {
+      if (provider === "turnstile" && !(captchaValue.token || "").trim()) {
+        return setError("请先完成人机校验（页面下方的校验框）")
+      }
+      if (provider === "image" && !(captchaValue.answer || "").trim()) {
+        return setError("请输入图中的验证码")
+      }
+    }
 
     setBusy(true)
     try {
@@ -95,9 +136,17 @@ export function RegisterPage() {
         confirmed_adult: true,
         agreed_terms: true,
         agreed_privacy: true,
+        captcha_token: captchaValue.token,
+        captcha_id: captchaValue.id,
+        captcha_answer: captchaValue.answer,
       })
     } catch (err) {
       setError(humanizeError(err, { context: "auth" }).message)
+      // 注册失败后凭据可能已消费/过期：换一张，避免用户拿旧码反复撞
+      if (captchaCfg?.enabled) {
+        setCaptchaValue({})
+        setCaptchaReset((n) => n + 1)
+      }
       setBusy(false)
       return
     }
@@ -187,26 +236,34 @@ export function RegisterPage() {
             </button>
           </div>
 
-          <input
-            type="password"
+          <PasswordField
+            value={password}
+            onChange={setPassword}
+            placeholder="密码"
             name="password"
             autoComplete="new-password"
             enterKeyHint="next"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="密码"
-            className={AUTH_INPUT_CLASS}
           />
-          <input
-            type="password"
+          <PasswordField
+            value={confirm}
+            onChange={setConfirm}
+            placeholder="确认密码"
             name="confirm-password"
             autoComplete="new-password"
             enterKeyHint="go"
-            value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
-            placeholder="确认密码"
-            className={AUTH_INPUT_CLASS}
           />
+
+          <RegisterCaptcha
+            captcha={policy?.captcha}
+            onChange={setCaptchaValue}
+            resetKey={captchaReset}
+          />
+
+          {policyError && (
+            <p className="text-[11px] leading-relaxed text-ink-tertiary">
+              没能读取注册策略（{policyError}），提交时以服务端校验为准。
+            </p>
+          )}
 
           <label className="flex items-start gap-2.5 text-small text-ink-soft leading-relaxed cursor-pointer pt-0.5">
             <input

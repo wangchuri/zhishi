@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react"
+import { render, screen, waitFor, act } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router-dom"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import { SYNC_FAILURE_EVENT, MSG_UNSUPPORTED, __resetSyncFailureState } from "@/lib/syncFailure"
 
 const mocks = vi.hoisted(() => ({
   zhixuStatus: vi.fn(),
@@ -23,6 +25,13 @@ vi.mock("@/lib/api", () => ({
     zhixuStatus: (...args: unknown[]) => mocks.zhixuStatus(...args),
     zhixuSyncStatus: (...args: unknown[]) => mocks.zhixuSyncStatus(...args),
     zhixuSync: (...args: unknown[]) => mocks.zhixuSync(...args),
+    points: vi.fn().mockResolvedValue({
+      balance: 100,
+      available: 100,
+      frozen_amount: 0,
+      display_balance: 100,
+      currency: "POINT",
+    }),
   },
 }))
 
@@ -46,6 +55,7 @@ function renderPill() {
 describe("T4 · CloudSyncPill 侧栏云同步状态微胶囊", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    __resetSyncFailureState()
     mocks.authPhase = "authed"
     mocks.zhixuStatus.mockResolvedValue({
       configured: true,
@@ -107,5 +117,30 @@ describe("T4 · CloudSyncPill 侧栏云同步状态微胶囊", () => {
 
     await waitFor(() => expect(trigger.querySelector("[data-sync-dot='error']")).toBeTruthy())
     expect(trigger.textContent).toContain("同步异常")
+  })
+
+  it("云端没有同步接口时显示「仅本机可用」，弹层给出原因与重试入口", async () => {
+    const user = userEvent.setup()
+    renderPill()
+
+    const trigger = await screen.findByRole("button", { name: /云同步状态/ })
+    await waitFor(() => expect(trigger.textContent).toContain("已同步"))
+
+    // 模拟页面级 pull 撞上云端 404 后广播的失败事件
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(SYNC_FAILURE_EVENT, {
+          detail: { kind: "unsupported", message: MSG_UNSUPPORTED, status: 502, at: Date.now() },
+        }),
+      )
+    })
+
+    await waitFor(() => expect(trigger.textContent).toContain("仅本机可用"))
+    expect(trigger.querySelector("[data-sync-dot='error']")).toBeTruthy()
+
+    await user.click(trigger)
+    expect(await screen.findByText(MSG_UNSUPPORTED)).toBeInTheDocument()
+    expect(screen.getByText(/本地功能一切照常/)).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /重试同步/ })).toBeInTheDocument()
   })
 })
