@@ -73,6 +73,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authPhase, setAuthPhase] = useState<AuthPhase>("unknown")
   const [username, setUsername] = useState<string | null>(null)
 
+  const loadProfile = useCallback(async () => {
+    try {
+      const profile = await profileApi.get()
+      if (profile?.nickname) {
+        setStoredNickname(profile.nickname)
+        setNicknameState(profile.nickname)
+      }
+    } catch {
+      /* 档案未就绪时保留本地昵称 */
+    }
+  }, [])
+
   const refreshAuth = useCallback(async (): Promise<AuthPhase> => {
     // 登录态可能刚变（登录/登出/换账号），云端登录缓存作废，
     // 否则页面级同步会按旧状态决定「要不要 pull」。
@@ -90,6 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? "need_login"
           : "authed"
       setAuthPhase(phase)
+      if (phase === "authed") void loadProfile()
       return phase
     } catch {
       setAuthPhase("unknown")
@@ -121,7 +134,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUsername(status.username ?? null)
         if (!status.configured) setAuthPhase("need_setup")
         else if (!status.authenticated) setAuthPhase("need_login")
-        else setAuthPhase("authed")
+        else {
+          setAuthPhase("authed")
+          void loadProfile()
+        }
       } catch {
         if (!cancelled) setAuthPhase("unknown")
       }
@@ -151,20 +167,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (result.ok) {
       const phase = await refreshAuth()
       // 只在已登录时拉档案，避免未登录时调受保护接口触发 401
-      if (phase === "authed") {
-        try {
-          const profile = await profileApi.get()
-          if (profile?.nickname) {
-            setStoredNickname(profile.nickname)
-            setNicknameState(profile.nickname)
-          }
-        } catch {
-          /* 档案接口未就绪时仍用本地昵称 */
-        }
-      }
+      if (phase === "authed") await loadProfile()
     }
     return result.ok
-  }, [refreshAuth])
+  }, [refreshAuth, loadProfile])
 
   const setupAccount = useCallback(
     async (name: string, password: string) => {
@@ -178,6 +184,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (name: string, password: string) => {
       await authApi.login(name, password)
       await refreshAuth()
+      await loadProfile()
     },
     [refreshAuth],
   )

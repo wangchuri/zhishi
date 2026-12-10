@@ -214,6 +214,23 @@ export function OnboardingPage() {
     [setNickname]
   )
 
+  // 新设备/同步延迟时可能先落到 /onboarding；这里再兜底检查一次，
+  // 云端或本地已经完成引导就立刻回工作台，不能重复走一遍。
+  useEffect(() => {
+    let cancelled = false
+    profileApi
+      .get()
+      .then((profile) => {
+        if (!cancelled && profile.onboarding_status === "completed") {
+          navigate("/", { replace: true })
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [navigate])
+
   useEffect(() => {
     syncTextareaHeight(inputRef.current, 160)
   }, [input])
