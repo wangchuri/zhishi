@@ -8,6 +8,7 @@ import {
 } from "react"
 import { ArrowLeft, ChevronLeft, ChevronRight, Copy, Loader2 } from "lucide-react"
 
+import { DictHover } from "@/components/blocks/DictHover"
 import { MarkdownWithMath } from "@/components/blocks/MarkdownWithMath"
 import { PdfReader } from "@/components/blocks/PdfReader"
 import { ReadingDocumentPane } from "@/features/companion/ReadingDocumentPane"
@@ -389,9 +390,14 @@ export const DocPageReader = forwardRef<DocPageReaderHandle, Props>(function Doc
                       )}
                     </div>
                   ) : (
-                    <MarkdownWithMath proseClass="prose prose-lg max-w-none prose-p:my-2 prose-headings:text-ink">
+                    <DictHover>
+                    <MarkdownWithMath
+                      dictWords
+                      proseClass="prose prose-lg max-w-none prose-p:my-2 prose-headings:text-ink"
+                    >
                       {text}
                     </MarkdownWithMath>
+                  </DictHover>
                   )}
                 </div>
               </section>

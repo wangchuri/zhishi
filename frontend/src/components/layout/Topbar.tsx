@@ -62,6 +62,10 @@ function shouldHideTopbarTitle(pathname: string): boolean {
   if (HIDE_TOPBAR_TITLE_ROUTES.has(pathname)) return true
   if (pathname.startsWith("/analytics/report")) return true
   if (pathname.startsWith("/study/workspace/")) return true
+  // 插件页面自己用 PageHeader 显示页面标题，避免顶部回退成品牌名「竹渐」
+  if (pathname.startsWith("/plugins/")) return true
+  // 试卷页自己的 PageHeader 已经显示标题，避免 Topbar 回退成品牌名「竹渐」
+  if (pathname.startsWith("/exam-papers")) return true
   if (pathname.startsWith("/training/targeted")) return true
   return false
 }
@@ -71,9 +75,17 @@ export function Topbar() {
   const { rightPanelOpen, toggleRightPanel, toggleMobileMenu } = useUI()
   const { resolvedTheme, setTheme } = useTheme()
   const title = resolveTitle(location.pathname)
+  const isDesktopShell =
+    typeof window !== "undefined" && Boolean(window.zhishi?.isElectron)
   const isHome = location.pathname === "/"
+  const isTinaPage = location.pathname === "/tina"
   const hideTitle = shouldHideTopbarTitle(location.pathname)
   const isDark = resolvedTheme === "dark"
+  // 桌面端这些页面自己带 PageHeader，Topbar 既没有标题也没有右侧入口，
+  // 保留 64px 高度只会变成一条空白。Tina 页面仍需要它作为画布工具栏的 portal 容器。
+  if (isDesktopShell && hideTitle && !isTinaPage) {
+    return null
+  }
 
   return (
     <header
@@ -91,7 +103,12 @@ export function Topbar() {
       </button>
 
       {/* 左侧：自带正文大标题的页面隐藏顶栏重复页名，首页退为轻面包屑，其余页显示页面名 */}
-      <div className="min-w-0 flex-1 shrink-0 md:w-[160px] md:flex-none lg:w-[200px]">
+      <div
+        className={cn(
+          "min-w-0 flex-1 shrink-0 md:flex-none",
+          isTinaPage ? "md:w-auto lg:w-auto" : "md:w-[160px] lg:w-[200px]",
+        )}
+      >
         {hideTitle ? null : isHome ? (
           <span className="truncate-1 text-small font-medium text-ink-soft">{title}</span>
         ) : (
@@ -99,7 +116,10 @@ export function Topbar() {
         )}
       </div>
 
+      {/* Tina 页：历史/新对话和「Tina」标题同一行（由页面 portal 进来） */}
+      <div id="topbar-tina-actions" className="hidden md:flex shrink-0 items-center gap-1.5" />
       <div className="flex-1" />
+      <div id="topbar-canvas-actions" className="hidden shrink-0 items-center gap-1.5 lg:flex" />
 
       {/* 右侧：1:1 外部端极简图标操作区 */}
       <div className="flex items-center gap-2 shrink-0">
@@ -113,7 +133,8 @@ export function Topbar() {
           {isDark ? <Sun className="w-[18px] h-[18px]" strokeWidth={2} /> : <Moon className="w-[18px] h-[18px]" strokeWidth={2} />}
         </button>
 
-        {/* 桌面 & 平板：今日状态抽屉图标按钮（1:1 外部端 PanelRight 图标按钮） */}
+        {/* 桌面 & 平板：今日状态抽屉图标按钮；桌面端已放到自定义标题栏 */}
+        {!isDesktopShell && (
         <button
           type="button"
           onClick={toggleRightPanel}
@@ -129,6 +150,7 @@ export function Topbar() {
         >
           <PanelRight className="w-[18px] h-[18px]" strokeWidth={2} />
         </button>
+        )}
 
       </div>
     </header>

@@ -53,8 +53,37 @@ const GATEWAY_AUTH_RE =
   /网关凭据无效|gateway.*(401|403|unauthorized|expired)|(?:token|key|session|credential|凭据|账号).{0,24}revoked|revoked.{0,24}(?:token|key|session|credential)|token.*(expired|invalid)|invalid_token|"detail"\s*:\s*"not authenticated"|^(?:error:\s*)?not authenticated\.?$|credentials.*invalid/i
 const STREAM_UNWRAPPED_ERROR_RE =
   /^(?:apirequestfailed|error code:\s*\d+|网关凭据无效|{"(?:detail|error)"|{'(?:detail|error)'|invalid_api_key|invalid_token|not authenticated\.?$)/i
+const REGISTER_CODE_MESSAGES: Record<string, string> = {
+  REGISTER_IP_COOLDOWN: "该网络近期有账号注销，暂不接受新注册。请稍后重试，或更换网络后再试。",
+  REGISTER_IP_DAILY_LIMIT: "该网络今天注册次数过多，请明天再试。",
+  REGISTER_DOMAIN_HOURLY_LIMIT: "该邮箱服务商注册过于频繁，请稍后再试。",
+  DISPOSABLE_EMAIL_BLOCKED: "不支持使用一次性邮箱注册，请换一个常用邮箱。",
+  CAPTCHA_REQUIRED: "请先完成人机验证。",
+  CAPTCHA_INVALID: "人机验证未通过，请重试。",
+  CAPTCHA_EXPIRED: "人机验证已过期，请重新验证。",
+  CAPTCHA_UNAVAILABLE: "人机验证服务暂时不可用，请稍后再试。",
+  CAPTCHA_RATE_LIMITED: "人机验证过于频繁，请稍后再试。",
+  ADULT_CONFIRM_REQUIRED: "请先确认已年满 18 周岁。",
+}
+
+function extractServerMessage(raw: string): string | null {
+  const code = raw.match(/['"]code['"]\s*:\s*['"]([A-Z0-9_]+)['"]/)
+  if (code && REGISTER_CODE_MESSAGES[code[1]]) return REGISTER_CODE_MESSAGES[code[1]]
+  // 只解析后端 Python dict 风格的注册错误；普通 JSON 交给下面的 LLM/网关规则处理
+  if (!/^\s*\{'/.test(raw)) return null
+  const message = raw.match(/['"]message['"]\s*:\s*(['"])([\s\S]*?)\1/)
+  if (message?.[2]?.trim()) {
+    return message[2]
+      .replace(/\\n/g, "\n")
+      .replace(/\\'/g, "'")
+      .replace(/\\\\/g, "\\")
+      .trim()
+  }
+  return null
+}
+
 const RAW_TECHNICAL_RE =
-  /apirequestfailed|traceback|error code:\s*\d+|\{'error':|\{"error":|\{"detail":|httpx\.|uvicorn|sqlalchemy|pydantic|validation error|status code \d+/i
+  /apirequestfailed|traceback|error code:\s*\d+|\{'error':|\{"error":|\{'code':|\{"code":|\{"detail":|httpx\.|uvicorn|sqlalchemy|pydantic|validation error|status code \d+/i
 
 function parseJsonLoose(text: string): unknown {
   const trimmed = text.trim()
@@ -151,6 +180,10 @@ export function humanizeError(
   if (HTML_RE.test(raw) || /502 bad gateway|503 service unavailable|504 gateway timeout/i.test(raw)) {
     return { message: "服务暂时不可用，请稍后重试" }
   }
+
+  // 2.5 后端注册防滥用等结构化错误：优先显示中文 message，不把 dict 原文给用户
+  const serverMessage = extractServerMessage(raw)
+  if (serverMessage) return { message: serverMessage }
 
   // 3. 尝试解包 JSON（FastAPI detail / ValidationError[] / OpenAI error）
   const parsed = parseJsonLoose(raw)

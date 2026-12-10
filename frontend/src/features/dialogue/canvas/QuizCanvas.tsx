@@ -13,7 +13,8 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Maximize2, Minimize2 } from "lucide-react"
+import { ArrowLeft, ChevronRight, FileText, ListChecks, Zap } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { questionsApi, quizApi } from "@/lib/api"
 import type { QuizResults, QuizSession, QuizSessionSummary } from "@/types"
 import type { CanvasCommonProps } from "./types"
@@ -21,6 +22,7 @@ import { LandingView } from "./quiz/LandingView"
 import { WizardView } from "./quiz/WizardView"
 import { RunView } from "./quiz/RunView"
 import { DoneView } from "./quiz/DoneView"
+import { PaperRunView } from "./quiz/PaperRunView"
 import {
   buildCreateSessionBody,
   extractQuestions,
@@ -39,7 +41,7 @@ import {
   type WizardOptions,
 } from "./quiz/quizCanvasModel"
 
-type Phase = "landing" | "wizard" | "run" | "done"
+type Phase = "landing" | "mode" | "wizard" | "paper" | "paperSetup" | "paperRun" | "run" | "done"
 
 type LandingData = {
   sessions: QuizSessionSummary[]
@@ -59,7 +61,6 @@ export function QuizCanvas({
   docs,
   docsAreDemo,
   onAskTina,
-  full,
   onMaximize,
   onToast,
   onOpenMode,
@@ -70,6 +71,9 @@ export function QuizCanvas({
   const lastRunRef = useRef<StoredLastRun | null>(initialLastRun)
 
   const [phase, setPhase] = useState<Phase>("landing")
+  const [paperDocId, setPaperDocId] = useState<string | null>(null)
+  const [paperTimeLimit, setPaperTimeLimit] = useState(0)
+  const [paperWithTina, setPaperWithTina] = useState(true)
   const [wizardStep, setWizardStep] = useState(initialWizard.step)
   const [options, setOptions] = useState<WizardOptions>(initialWizard.options)
   const [starting, setStarting] = useState(false)
@@ -111,15 +115,6 @@ export function QuizCanvas({
     maximizedRef.current = true
     onMaximize(true)
   }, [onMaximize])
-  const toggleMaximize = useCallback(() => {
-    if (full) {
-      maximizedRef.current = false
-      onMaximize(false)
-    } else {
-      maximizedRef.current = true
-      onMaximize(true)
-    }
-  }, [full, onMaximize])
   useEffect(() => {
     return () => {
       if (!maximizedRef.current) return
@@ -261,14 +256,26 @@ export function QuizCanvas({
 
   const openWizard = useCallback(() => {
     setWizardError(null)
-    if (!hasWizardProgress(options)) setWizardStep(1)
+    setPhase("mode")
+  }, [])
+
+  const chooseAnswerMode = useCallback((mode: "instant" | "deferred") => {
+    setWizardError(null)
+    setOptions((prev) => ({ ...prev, mode }))
+    setWizardStep(1)
     setPhase("wizard")
-  }, [options])
+  }, [])
+
+  const choosePaper = useCallback(() => {
+    setWizardError(null)
+    setPhase("paper")
+  }, [])
 
   const startSession = useCallback(async () => {
     if (starting) return
     setWizardError(null)
-    const selectedDocIds = options.docIds.filter((id) => docs.some((doc) => doc.id === id))
+    const practiceDocs = docs.filter((doc) => doc.materialKind !== "exam_paper")
+    const selectedDocIds = options.docIds.filter((id) => practiceDocs.some((doc) => doc.id === id))
     if (!selectedDocIds.length) {
       setWizardError("请先选择至少一本资料")
       return
@@ -308,7 +315,7 @@ export function QuizCanvas({
       }
 
       const docNames: Record<string, string> = {}
-      for (const doc of docs) docNames[doc.id] = doc.name
+      for (const doc of practiceDocs) docNames[doc.id] = doc.name
       const body = buildCreateSessionBody(cleanedOptions, selection.ids, docNames)
       const created = (await quizApi.createSession(body)) as QuizSession
       if (!created?.id) throw new Error("创建会话失败")
@@ -369,23 +376,11 @@ export function QuizCanvas({
     if (doneState?.session) void loadResults(doneState.session)
   }, [doneState, loadResults])
 
-  const maximizeControl = (
-    <button
-      type="button"
-      onClick={toggleMaximize}
-      title={full ? "还原画布" : "放大到整页"}
-      aria-label={full ? "还原画布" : "放大到整页"}
-      className="flex h-7 w-7 items-center justify-center rounded-full text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
-    >
-      {full ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-    </button>
-  )
-
   const openDocs = onOpenMode ? () => onOpenMode("docs") : undefined
   const effectivePhase: Phase = phase === "run" && !session ? "landing" : phase
 
   return (
-    <div key={effectivePhase} className="min-h-[220px] animate-page-in">
+    <div key={effectivePhase} className="h-full min-h-[220px] animate-page-in">
       {effectivePhase === "landing" ? (
         <LandingView
           docs={docs}
@@ -396,7 +391,6 @@ export function QuizCanvas({
           error={landingData.error}
           loadingSessionId={loadingSessionId}
           hasDraft={hasWizardProgress(options)}
-          headerActions={maximizeControl}
           onStart={openWizard}
           onOpenSession={(id) => void openSession(id)}
           onRetry={() => setLandingReloadKey((key) => key + 1)}
@@ -404,15 +398,235 @@ export function QuizCanvas({
         />
       ) : null}
 
+      {effectivePhase === "mode" ? (
+        <div className="animate-page-in pb-2">
+          <div className="mb-3 flex items-start gap-2">
+            <button
+              type="button"
+              onClick={() => setPhase("landing")}
+              className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
+              title="返回刷题页"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div className="min-w-0 flex-1">
+              <div className="font-display text-display-m text-ink-primary">选择作答模式</div>
+              <div className="text-caption text-ink-tertiary">先决定这一组怎么作答，再选资料</div>
+            </div>
+          </div>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => chooseAnswerMode("instant")}
+              className="flex w-full items-center gap-3 rounded-xl border border-line-soft bg-surface px-3.5 py-3 text-left transition-all hover:border-sea/40 hover:bg-surface-soft"
+            >
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sea-subtle text-sea">
+                <Zap className="h-5 w-5" strokeWidth={1.8} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-body font-medium text-ink-primary">即时作答</span>
+                <span className="mt-0.5 block text-caption leading-snug text-ink-tertiary">每题提交后立刻判对错、看解析。</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-ink-tertiary" />
+            </button>
+            <button
+              type="button"
+              onClick={() => chooseAnswerMode("deferred")}
+              className="flex w-full items-center gap-3 rounded-xl border border-line-soft bg-surface px-3.5 py-3 text-left transition-all hover:border-sea/40 hover:bg-surface-soft"
+            >
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sea-subtle text-sea">
+                <ListChecks className="h-5 w-5" strokeWidth={1.8} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-body font-medium text-ink-primary">统一作答结算</span>
+                <span className="mt-0.5 block text-caption leading-snug text-ink-tertiary">先把答案都记下来，最后一次性判分。</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-ink-tertiary" />
+            </button>
+            <button
+              type="button"
+              onClick={choosePaper}
+              className="flex w-full items-center gap-3 rounded-xl border border-line-soft bg-surface px-3.5 py-3 text-left transition-all hover:border-sea/40 hover:bg-surface-soft"
+            >
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sea-subtle text-sea">
+                <FileText className="h-5 w-5" strokeWidth={1.8} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-body font-medium text-ink-primary">试卷模式</span>
+                <span className="mt-0.5 block text-caption leading-snug text-ink-tertiary">按整张试卷作答；后续只能选试卷，不能和学习资料混搭。</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-ink-tertiary" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {effectivePhase === "paper" ? (
+        <div className="animate-page-in pb-2">
+          <div className="mb-3 flex items-start gap-2">
+            <button
+              type="button"
+              onClick={() => setPhase("landing")}
+              className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
+              title="返回刷题页"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div className="min-w-0 flex-1">
+              <div className="font-display text-display-m text-ink-primary">试卷模式</div>
+              <div className="text-caption text-ink-tertiary">只选试卷，不和学习资料混搭</div>
+            </div>
+          </div>
+          {docs.filter((doc) => doc.materialKind === "exam_paper").length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-line bg-surface/60 px-4 py-8 text-center">
+              <FileText className="mx-auto h-6 w-6 text-ink-tertiary" strokeWidth={2} />
+              <p className="mt-2 text-small text-ink-secondary">还没有解析完成的试卷</p>
+              <p className="mt-0.5 text-caption text-ink-tertiary">上传一份试卷，解析完成后就能按整卷作答。</p>
+              {openDocs ? (
+                <Button variant="secondary" size="sm" className="mt-3" onClick={openDocs}>
+                  去资料
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {docs.filter((doc) => doc.materialKind === "exam_paper").map((doc) => (
+                <button
+                  key={doc.id}
+                  type="button"
+                  onClick={() => {
+                    setPaperDocId(doc.id)
+                    setPhase("paperSetup")
+                  }}
+                  className="flex w-full items-center gap-3 rounded-xl border border-line-soft bg-paper px-3.5 py-3 text-left transition-all duration-150 hover:border-sea/35 hover:bg-surface-soft"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-sea-subtle text-sea">
+                    <FileText className="h-4 w-4" strokeWidth={2} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-body font-medium text-ink-primary">{doc.name}</span>
+                    <span className="mt-0.5 block text-caption text-ink-tertiary">试卷 · 按整卷作答</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-sea" />
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      {effectivePhase === "paperSetup" && paperDocId ? (
+        <div className="animate-page-in pb-2">
+          <div className="mb-3 flex items-start gap-2">
+            <button
+              type="button"
+              onClick={() => setPhase("paper")}
+              className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
+              title="返回选择试卷"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <div className="min-w-0 flex-1">
+              <div className="font-display text-display-m text-ink-primary">试卷设置</div>
+              <div className="text-caption text-ink-tertiary">
+                选好时间和辅导方式后开始整卷作答
+              </div>
+            </div>
+          </div>
+          <div className="rounded-2xl border border-line-soft bg-paper p-4">
+            <div className="mb-4 flex items-center gap-2 text-caption text-ink-secondary">
+              <FileText className="h-4 w-4 shrink-0 text-sea" />
+              <span className="truncate">
+                {docs.find((doc) => doc.id === paperDocId)?.name || "已选试卷"}
+              </span>
+            </div>
+            <div className="space-y-4">
+              <div>
+                <div className="mb-2 text-small font-medium text-ink-primary">设定时间</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[0, 30, 60, 90, 120].map((minutes) => (
+                    <button
+                      key={minutes}
+                      type="button"
+                      onClick={() => setPaperTimeLimit(minutes)}
+                      className={
+                        paperTimeLimit === minutes
+                          ? "rounded-full border border-sea/45 bg-sea-subtle px-3 py-1.5 text-caption text-sea"
+                          : "rounded-full border border-line-soft bg-surface px-3 py-1.5 text-caption text-ink-secondary hover:border-sea/35"
+                      }
+                    >
+                      {minutes === 0 ? "不限时" : `${minutes} 分钟`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="mb-2 text-small font-medium text-ink-primary">是否需要 Tina 辅导</div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setPaperWithTina(true)}
+                    className={
+                      paperWithTina
+                        ? "rounded-xl border border-sea/45 bg-sea-subtle px-3.5 py-2.5 text-left"
+                        : "rounded-xl border border-line-soft bg-surface px-3.5 py-2.5 text-left hover:border-sea/35"
+                    }
+                  >
+                    <span className="block text-small font-medium text-ink-primary">需要 Tina 辅导</span>
+                    <span className="mt-0.5 block text-caption text-ink-tertiary">作答时保留左侧 Tina，可随时问。</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaperWithTina(false)}
+                    className={
+                      !paperWithTina
+                        ? "rounded-xl border border-sea/45 bg-sea-subtle px-3.5 py-2.5 text-left"
+                        : "rounded-xl border border-line-soft bg-surface px-3.5 py-2.5 text-left hover:border-sea/35"
+                    }
+                  >
+                    <span className="block text-small font-medium text-ink-primary">不需要，专注作答</span>
+                    <span className="mt-0.5 block text-caption text-ink-tertiary">画布铺满整页，交卷后再看结果。</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <Button
+                size="md"
+                onClick={() => {
+                  if (paperWithTina) restoreMaximize()
+                  else ensureMaximize()
+                  setPhase("paperRun")
+                }}
+              >
+                进入试卷作答
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {effectivePhase === "paperRun" && paperDocId ? (
+        <PaperRunView
+          documentId={paperDocId}
+          timeLimitMin={paperTimeLimit}
+          withTina={paperWithTina}
+          onExit={() => {
+            restoreMaximize()
+            setPhase("paper")
+          }}
+        />
+      ) : null}
+
       {effectivePhase === "wizard" ? (
         <WizardView
-          docs={docs}
+          docs={docs.filter((doc) => doc.materialKind !== "exam_paper")}
           docsAreDemo={docsAreDemo}
           step={wizardStep}
           options={options}
           starting={starting}
           error={wizardError}
-          headerActions={maximizeControl}
           onChange={handleOptionsChange}
           onStep={handleStep}
           onStart={() => void startSession()}
@@ -431,7 +645,6 @@ export function QuizCanvas({
           initialIndex={resumeAt}
           timeLimitSec={options.timeLimitSec}
           noAgent={runNoAgent}
-          headerActions={maximizeControl}
           onExit={exitRun}
           onFinished={handleFinished}
           onToast={onToast}
@@ -446,7 +659,6 @@ export function QuizCanvas({
           loading={doneState?.loading ?? false}
           error={doneState?.error ?? null}
           allowTina={!runNoAgent}
-          headerActions={maximizeControl}
           onRetry={retryDone}
           onRestart={restart}
           onLanding={goLanding}

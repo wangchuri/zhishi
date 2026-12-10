@@ -98,7 +98,7 @@ export function AuthMobileHeader() {
  * 未登录几屏（登录 / 注册 / 服务配置 / 检测中）共用的容器。
  * - `layout="split"`（默认）：全页明/暗山径插画 + 暗色底部遮罩 + 桌面左 40%~42% 品牌区 + 右悬浮卡
  * - `layout="centered"`：服务检测 / 连不上提示居中卡片
- * 严格保留 min-h-dvh / overflow-y-auto 与 env(safe-area-inset-*) 移动端防裁切规范。
+ * 严格保留 min-h-full / overflow-y-auto 与 env(safe-area-inset-*) 移动端防裁切规范。
  */
 export function AuthScaffold({
   children,
@@ -109,7 +109,7 @@ export function AuthScaffold({
 }) {
   return (
     <main
-      className="relative flex min-h-dvh w-full flex-col overflow-y-auto scroll-thin bg-paper text-ink"
+      className="relative flex min-h-full w-full flex-col overflow-y-auto scroll-thin bg-paper text-ink"
       style={{
         paddingTop: "max(0px, env(safe-area-inset-top))",
         paddingBottom: "max(0px, env(safe-area-inset-bottom))",

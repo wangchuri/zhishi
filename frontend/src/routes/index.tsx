@@ -22,6 +22,7 @@ import { PluginPage } from "@/components/plugin/PluginPage"
 import { ServerSetupPage } from "@/features/setup/ServerSetupPage"
 import { LoginPage } from "@/features/auth/LoginPage"
 import { RegisterPage } from "@/features/auth/RegisterPage"
+import { LegalPage } from "@/features/legal/LegalPage"
 import { AuthScaffold } from "@/components/layout/AuthScaffold"
 import { QuizBookListPage } from "@/features/quiz/QuizBookListPage"
 import { QuizDocDetailPage } from "@/features/quiz/QuizDocDetailPage"
@@ -39,12 +40,17 @@ import { QuestionGenDocPage } from "@/features/question-gen/QuestionGenDocPage"
 import { CompanionReadPage } from "@/features/companion/CompanionReadPage"
 import { DocParsePage } from "@/features/doc-parse/DocParsePage"
 import { TasksPage } from "@/features/tasks/TasksPage"
-import { ExamPaperDetailPage, ExamPaperListPage } from "@/features/exam-papers/ExamPaperPages"
+import { ExamPaperDetailPage, ExamPaperOverviewPage } from "@/features/exam-papers/ExamPaperPages"
 import { DialogueFirstPage } from "@/features/dialogue/DialogueFirstPage"
 
 function ExamPaperDetailPageRoute() {
   const { documentId = "" } = useParams()
   return <ExamPaperDetailPage documentId={documentId} />
+}
+
+function ExamPaperOverviewPageRoute() {
+  const { documentId = "" } = useParams()
+  return <ExamPaperOverviewPage documentId={documentId} />
 }
 
 function RequireServer({ children }: { children: React.ReactElement }) {
@@ -106,6 +112,8 @@ export function AppRoutes() {
       <Route path="/setup" element={<ServerSetupPage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
+      <Route path="/terms" element={<LegalPage doc="terms" />} />
+      <Route path="/privacy" element={<LegalPage doc="privacy" />} />
       <Route path="/onboarding" element={<RequireServer><OnboardingPage /></RequireServer>} />
       {/* 默认入口：对话优先的 Tina 工作台。Dashboard 保留在 /home（侧栏「首页」） */}
       <Route path="/" element={<Navigate to="/tina" replace />} />
@@ -153,8 +161,9 @@ export function AppRoutes() {
       <Route path="/quiz/doc/:docId/questions" element={<RequireServer><QuizQuestionListPage /></RequireServer>} />
       <Route path="/quiz/question/:questionId" element={<RequireServer><QuizQuestionDetailPage /></RequireServer>} />
       <Route path="/quiz/session" element={<RequireServer><QuizPage /></RequireServer>} />
-        <Route path="/exam-papers" element={<RequireServer><ExamPaperListPage /></RequireServer>} />
-        <Route path="/exam-papers/:documentId" element={<RequireServer><ExamPaperDetailPageRoute /></RequireServer>} />
+        <Route path="/exam-papers" element={<Navigate to="/quiz?tab=papers" replace />} />
+        <Route path="/exam-papers/:documentId" element={<RequireServer><ExamPaperOverviewPageRoute /></RequireServer>} />
+        <Route path="/exam-papers/:documentId/paper" element={<RequireServer><ExamPaperDetailPageRoute /></RequireServer>} />
       <Route path="/question-gen" element={<Navigate to="/quiz" replace />} />
       <Route path="/question-gen/doc/:documentId" element={<RequireServer><QuestionGenDocPage /></RequireServer>} />
       <Route path="/companion" element={<Navigate to="/quiz" replace />} />

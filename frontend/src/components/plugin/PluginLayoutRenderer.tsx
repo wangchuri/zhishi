@@ -76,6 +76,8 @@ export type PluginListItemMapping = {
   title?: string
   subtitle?: string
   badge?: string
+  /** 音频地址；听力列表直接渲染播放器 */
+  audio?: string
   /** true：title 是英文单词，悬停查词、点击发音（生词本词表用） */
   dict?: boolean
 }
@@ -386,7 +388,7 @@ function sourceParamsOf(value: unknown): Record<string, string> {
 function itemMappingOf(value: unknown): PluginListItemMapping {
   if (!isRecord(value)) return {}
   const mapping: PluginListItemMapping = {}
-  for (const key of ["title", "subtitle", "badge"] as const) {
+  for (const key of ["title", "subtitle", "badge", "audio"] as const) {
     const raw = safeFieldPath(value[key])
     if (raw) mapping[key] = raw
   }
@@ -498,13 +500,13 @@ function SourceStatus({
   return null
 }
 
-type DynamicRow = { title: string; subtitle: string; badge: string }
+type DynamicRow = { title: string; subtitle: string; badge: string; audio: string }
 
 function mapRecord(record: unknown, mapping: PluginListItemMapping): DynamicRow | null {
   // 记录本身是标量（如字符串数组）时直接当标题
   if (typeof record === "string" || (typeof record === "number" && Number.isFinite(record))) {
     const title = displayText(record)
-    return title ? { title, subtitle: "", badge: "" } : null
+    return title ? { title, subtitle: "", badge: "", audio: "" } : null
   }
   if (!isRecord(record)) return null
   const paths = Object.keys(mapping).length > 0 ? mapping : { title: "title" }
@@ -512,8 +514,9 @@ function mapRecord(record: unknown, mapping: PluginListItemMapping): DynamicRow 
     title: displayText(readField(record, paths.title)),
     subtitle: displayText(readField(record, paths.subtitle)),
     badge: displayText(readField(record, paths.badge)),
+    audio: displayText(readField(record, paths.audio)),
   }
-  if (!row.title && !row.subtitle && !row.badge) return null
+  if (!row.title && !row.subtitle && !row.badge && !row.audio) return null
   return row
 }
 
@@ -577,6 +580,14 @@ function DynamicList({
               ) : null}
               {row.subtitle ? (
                 <p className="mt-0.5 break-words text-caption text-ink-soft">{row.subtitle}</p>
+              ) : null}
+              {row.audio ? (
+                <audio
+                  controls
+                  preload="none"
+                  src={row.audio}
+                  className="mt-1.5 h-8 w-full max-w-md"
+                />
               ) : null}
             </div>
             {row.badge ? (

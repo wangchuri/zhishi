@@ -113,6 +113,17 @@ export function LoginPage() {
             className={AUTH_INPUT_CLASS}
           />
 
+          <div className="flex justify-end">
+            <a
+              href="https://bamborder.com/forgot-password"
+              target="_blank"
+              rel="noreferrer"
+              className="text-caption text-ink-soft transition-colors hover:text-sea hover:underline"
+            >
+              忘记密码？
+            </a>
+          </div>
+
           {error && (
             <div
               role="alert"
@@ -147,6 +158,17 @@ export function LoginPage() {
           还没有账号？
           <Link to="/register" className="ml-1 font-medium text-sea can-hover:hover:underline">
             注册
+          </Link>
+        </p>
+
+        <p className="mt-3 text-center text-caption leading-relaxed text-ink-tertiary">
+          登录即表示同意
+          <Link to="/terms" className="mx-0.5 font-medium text-sea hover:underline">
+            《用户协议》
+          </Link>
+          与
+          <Link to="/privacy" className="mx-0.5 font-medium text-sea hover:underline">
+            《隐私政策》
           </Link>
         </p>
       </div>

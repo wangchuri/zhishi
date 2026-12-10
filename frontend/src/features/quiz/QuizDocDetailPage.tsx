@@ -142,6 +142,12 @@ export function QuizDocDetailPage() {
   const doc = docFromList || fallbackDoc
 
   useEffect(() => {
+    if (docId && doc?.material_kind === "exam_paper") {
+      navigate(`/exam-papers/${encodeURIComponent(docId)}`, { replace: true })
+    }
+  }, [doc?.material_kind, docId, navigate])
+
+  useEffect(() => {
     if (!docId || docFromList) {
       setFallbackDoc(null)
       return

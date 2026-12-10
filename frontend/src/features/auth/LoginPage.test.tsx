@@ -95,7 +95,7 @@ describe("登录页（移动端 / 云端账号）", () => {
     // AuthScaffold 的根节点：min-h-[100dvh] + overflow-y-auto + 安全区内边距
     const shell = container.firstElementChild as HTMLElement | null
     expect(shell).not.toBeNull()
-    expect(shell?.className).toMatch(/min-h-dvh/)
+    expect(shell?.className).toMatch(/min-h-full/)
     expect(shell?.className).toMatch(/overflow-y-auto/)
   })
 

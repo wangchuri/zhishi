@@ -4,6 +4,7 @@ import { ArrowLeft, Loader2, Puzzle } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppShell } from "@/components/layout/AppShell"
+import { PageHeader } from "@/components/blocks/PageHeader"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { TinaChatPanel, type TinaChatPanelHandle } from "@/features/chat/TinaChatPanel"
@@ -24,6 +25,8 @@ import {
   type PluginLoadSource,
 } from "./PluginLayoutRenderer"
 import { C6Frame } from "./C6Frame"
+import { EnglishListeningPage } from "@/features/english/EnglishListeningPage"
+import { EnglishReviewPage } from "@/features/english/EnglishReviewPage"
 
 /** host props.context 是外部输入：只挑扁平标量，脏数据直接丢。 */
 function scalarContext(value: unknown): Record<string, string | number | boolean> {
@@ -177,35 +180,22 @@ export function PluginPage() {
 
   return (
     <AppShell maxWidth={1180}>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Button variant="ghost" size="sm" asChild>
+      <PageHeader
+        title={page?.title || plugin?.name || pluginId}
+        subtitle={plugin?.name || pluginId}
+      >
+        <Button variant="secondary" size="sm" asChild>
           <Link to="/plugins">
             <ArrowLeft className="h-4 w-4" strokeWidth={2} />
             插件
           </Link>
         </Button>
-        <div className="flex-1" />
         {plugin?.source === "external" ? (
           <Badge variant="neutral" size="sm">
             第三方
           </Badge>
         ) : null}
-      </div>
-
-      <header className="mb-4 flex items-start gap-3">
-        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-sea-subtle text-sea">
-          <Puzzle className="h-5 w-5" strokeWidth={2} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <h1 className="font-display text-[19px] font-semibold text-ink-primary">
-            {page?.title || plugin?.name || pluginId}
-          </h1>
-          <p className="mt-0.5 text-caption text-ink-tertiary">
-            {plugin?.name || pluginId}
-            {page ? ` · ${page.name}` : null}
-          </p>
-        </div>
-      </header>
+      </PageHeader>
 
       {pages.length > 1 ? (
         <nav className="mb-4 flex flex-wrap gap-1.5" aria-label="插件页面">
@@ -236,16 +226,22 @@ export function PluginPage() {
           {error}
         </div>
       ) : page ? (
-        <article className="space-y-3">
-          <PluginLayoutRenderer
-            layout={page.layout}
-            renderHost={renderHost}
-            onHostAction={handleHostAction}
-            loadSource={loadSource}
-            renderC6={renderC6}
-            submitForm={submitForm}
-          />
-        </article>
+        pluginId === "english" && page.name === "listening" ? (
+          <EnglishListeningPage />
+        ) : pluginId === "english" && page.name === "review" ? (
+          <EnglishReviewPage />
+        ) : (
+          <article className="space-y-3">
+            <PluginLayoutRenderer
+              layout={page.layout}
+              renderHost={renderHost}
+              onHostAction={handleHostAction}
+              loadSource={loadSource}
+              renderC6={renderC6}
+              submitForm={submitForm}
+            />
+          </article>
+        )
       ) : (
         <div className="flex flex-col items-center gap-2 py-16 text-center text-body text-ink-soft">
           <Puzzle className="h-6 w-6 text-ink-tertiary" strokeWidth={2} />

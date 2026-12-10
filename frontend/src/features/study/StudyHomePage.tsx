@@ -50,6 +50,12 @@ export function StudyHomePage() {
     ungroupedOnly: true,
   })
 
+  // 试卷走「试卷」入口刷题，不进入学习书架：真题卷不适合按章节学习。
+  const studyDocuments = useMemo(
+    () => documents.filter((doc) => doc.material_kind !== "exam_paper"),
+    [documents],
+  )
+
   const [plans, setPlans] = useState<StudyPlanListItem[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -89,9 +95,25 @@ export function StudyHomePage() {
   // 失败的计划不进「继续上次」（没有可继续的进度），
   // 它们只会在对应章节页里带着原因出现；
   // 同一本书同一章可能有多份历史计划，只留最近更新的一份
+  // 同步会把同一账号历史设备上的旧计划拉回来；只显示当前本地仍存在的
+  // 学习资料对应的计划，也不显示试卷计划。
+  const currentDocIds = useMemo(
+    () =>
+      new Set(
+        studyDocuments
+          .map((doc) => doc.id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    [studyDocuments],
+  )
+  const visiblePlans = useMemo(
+    () => plans.filter((plan) => currentDocIds.has(plan.document_id)),
+    [plans, currentDocIds],
+  )
+
   const ongoing = useMemo(() => {
     const seen = new Map<string, StudyPlanListItem>()
-    for (const plan of plans) {
+    for (const plan of visiblePlans) {
       if (planStage(plan) === "completed" || planStage(plan) === "failed") continue
       const key = `${plan.document_id}::${plan.chapter_title || ""}`
       const prev = seen.get(key)
@@ -100,17 +122,17 @@ export function StudyHomePage() {
     return [...seen.values()].sort((a, b) =>
       (b.updated_at || "").localeCompare(a.updated_at || ""),
     )
-  }, [plans])
+  }, [visiblePlans])
   const finished = useMemo(
-    () => plans.filter((p) => planStage(p) === "completed"),
-    [plans],
+    () => visiblePlans.filter((p) => planStage(p) === "completed"),
+    [visiblePlans],
   )
 
   const openPlan = (plan: StudyPlanListItem) => {
     navigate(`/study/chapter/${encodeURIComponent(plan.id)}`, { state: { from: "study" } })
   }
 
-  const loadingDocs = loadingCollections && documents.length === 0
+  const loadingDocs = loadingCollections && studyDocuments.length === 0
 
   return (
     <AppShell maxWidth={1180}>
@@ -207,7 +229,7 @@ export function StudyHomePage() {
               <Loader2 className="h-5 w-5 animate-spin" />
               加载资料…
             </div>
-          ) : documents.length === 0 ? (
+          ) : studyDocuments.length === 0 ? (
             <EmptyState
               icon={History}
               title="还没有可学的资料"
@@ -217,7 +239,7 @@ export function StudyHomePage() {
             />
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-              {documents.map((doc) => (
+              {studyDocuments.map((doc) => (
                 <QuizBookCard
                   key={doc.id}
                   doc={doc}

@@ -15,6 +15,14 @@
    - Light：暖纸画布 #FAF9F8 + 暖灰侧栏 #F6F5F3 + 纯白大圆角卡 + 雾青 #7B9C9A（黑字胶囊主按钮）
    - Dark：深岩灰画布 #111317 + #17191E 侧栏 + #1C1E22 卡片 + 暗雾绿 #669984（黑字主按钮）
    ============================================================ */
+.electron-drag-region {
+  -webkit-app-region: drag;
+}
+.electron-no-drag,
+.electron-no-drag * {
+  -webkit-app-region: no-drag;
+}
+
 @layer base {
   :root {
     color-scheme: light;
@@ -1141,3 +1149,96 @@
 }
 .graph-action-group { cursor: pointer; }
 .graph-action-group:hover .graph-action-shape { stroke: var(--sea-bright); }
+
+
+@keyframes ingest-flow {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.ingest-flow {
+  background-image: linear-gradient(
+    110deg,
+    rgba(79, 125, 113, 0) 20%,
+    rgba(79, 125, 113, 0.18) 45%,
+    rgba(79, 125, 113, 0.05) 55%,
+    rgba(79, 125, 113, 0) 80%
+  );
+  background-size: 220% 100%;
+  animation: ingest-flow 2.4s linear infinite;
+}
+
+/* ─── 学习大纲：正在编排的章节卡 —— 绿色流光 ─── */
+@keyframes orchestrating-border {
+  0%   { background-position: 0% 50%; }
+  100% { background-position: 240% 50%; }
+}
+@keyframes orchestrating-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(62, 142, 136, 0), 0 4px 18px rgba(62, 142, 136, 0.06); }
+  50%      { box-shadow: 0 0 0 3px rgba(62, 142, 136, 0.10), 0 8px 26px rgba(62, 142, 136, 0.16); }
+}
+@keyframes orchestrating-sheen {
+  0%   { transform: translateX(-130%) skewX(-14deg); opacity: 0; }
+  18%  { opacity: 0.65; }
+  55%  { opacity: 0.5; }
+  100% { transform: translateX(240%) skewX(-14deg); opacity: 0; }
+}
+.orchestrating-card {
+  position: relative;
+  isolation: isolate;
+  border-color: transparent !important;
+  animation: orchestrating-glow 2.8s ease-in-out infinite;
+}
+.orchestrating-card::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  z-index: 3;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    110deg,
+    rgba(62, 142, 136, 0.20) 0%,
+    rgba(62, 142, 136, 0.40) 24%,
+    #86d3b8 46%,
+    rgba(62, 142, 136, 0.92) 50%,
+    #b9ead8 54%,
+    rgba(62, 142, 136, 0.40) 76%,
+    rgba(62, 142, 136, 0.20) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: orchestrating-border 3.2s linear infinite;
+  pointer-events: none;
+}
+.orchestrating-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  background: linear-gradient(
+    105deg,
+    transparent 28%,
+    rgba(134, 211, 184, 0.08) 42%,
+    rgba(134, 211, 184, 0.22) 50%,
+    rgba(134, 211, 184, 0.08) 58%,
+    transparent 72%
+  );
+  pointer-events: none;
+  animation: orchestrating-sheen 3.4s ease-in-out infinite;
+}
+.orchestrating-card > * {
+  position: relative;
+  z-index: 2;
+}
+@media (prefers-reduced-motion: reduce) {
+  .orchestrating-card,
+  .orchestrating-card::before,
+  .orchestrating-card::after {
+    animation: none;
+  }
+}

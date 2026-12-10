@@ -23,6 +23,13 @@ import {
 } from "lucide-react"
 
 import { MarkdownWithMath } from "@/components/blocks/MarkdownWithMath"
+import {
+  AttachImageButton,
+  AttachmentThumbnails,
+  CaptureImageButton,
+  MessageImages,
+} from "@/components/blocks/ImageAttachments"
+import { useImageAttachments } from "@/hooks/useImageAttachments"
 import { Button } from "@/components/ui/button"
 import { QuizQuestionInput } from "@/features/quiz/QuizQuestionInput"
 import {
@@ -30,6 +37,7 @@ import {
   canSubmitAnswer,
   formatCorrectAnswerDisplay,
   getBlankCount,
+  isAiGradedQuestion,
 } from "@/features/quiz/quizQuestionUtils"
 import { quizApi } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -69,6 +77,8 @@ export type LearnQuizPanelProps = {
   documentId: string
   chapter: LearnChapter
   level: LearnLevel
+  /** 只测这一小点的题；不传则退回整章随机 3 题 */
+  questionIds?: string[]
   /** 全部答对时回调（父组件负责标完成 + 写 localStorage） */
   onPassed: () => void
   onClose: () => void
@@ -99,12 +109,14 @@ export function LearnQuizPanel({
   documentId,
   chapter,
   level,
+  questionIds,
   onPassed,
   onClose,
   onToast,
   onAskTina,
 }: LearnQuizPanelProps): ReactElement {
   const [state, setState] = useState<QuizState>({ phase: "loading" })
+  const attachments = useImageAttachments()
   const runRef = useRef(0)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
@@ -127,10 +139,15 @@ export function LearnQuizPanel({
     const run = ++runRef.current
     setState({ phase: "loading" })
     try {
+      const ids = (questionIds || []).filter(Boolean)
       const res = (await quizApi.createSession({
         document_id: documentId,
-        chapter_ids: chapter.hasRealId ? [chapter.id] : undefined,
-        count: 3,
+        ...(ids.length > 0
+          ? { question_ids: ids, count: ids.length, resume: false }
+          : {
+              chapter_ids: chapter.hasRealId ? [chapter.id] : undefined,
+              count: 3,
+            }),
         title: `${metaRef.current.chapterTitle} · ${metaRef.current.levelTitle} · 过关测试`,
       })) as { id?: string; questions?: QuizSessionQuestion[] } | null
       if (run !== runRef.current || !mountedRef.current) return
@@ -153,7 +170,7 @@ export function LearnQuizPanel({
       setState({ phase: "error", error: errorText(error) })
     }
     // chapter.id / hasRealId / documentId 变了才需要重新抽题；标题变化不重建
-  }, [chapter.hasRealId, chapter.id, documentId])
+  }, [chapter.hasRealId, chapter.id, documentId, questionIds])
 
   useEffect(() => {
     void create()
@@ -174,7 +191,11 @@ export function LearnQuizPanel({
       state.blankAnswers,
       state.customAnswers,
     )
-    if (!canSubmitAnswer(qtype, state.selectedOption, state.textAnswer, state.blankAnswers, state.customAnswers)) {
+    const hasAttachments = attachments.ids.length > 0
+    if (
+      !canSubmitAnswer(qtype, state.selectedOption, state.textAnswer, state.blankAnswers, state.customAnswers) &&
+      !(isAiGradedQuestion(qtype) && hasAttachments)
+    ) {
       onToast("先作答再提交", "info")
       return
     }
@@ -184,6 +205,7 @@ export function LearnQuizPanel({
       const res = (await quizApi.submitAnswer(state.sessionId, {
         question_id: question.question_id,
         user_answer: payload,
+        attachments: hasAttachments ? attachments.ids : undefined,
       })) as QuizAnswerResult
       if (!mountedRef.current) return
       setState((prev) =>
@@ -207,11 +229,12 @@ export function LearnQuizPanel({
     } finally {
       busyRef.current = false
     }
-  }, [onToast, question, state])
+  }, [attachments.ids, onToast, question, state])
 
   const next = useCallback(() => {
     if (state.phase !== "running" || !state.result) return
     const isLast = state.qIndex + 1 >= state.questions.length
+    attachments.clear()
     if (!isLast) {
       const nextQuestion = state.questions[state.qIndex + 1]
       setState({
@@ -335,13 +358,14 @@ export function LearnQuizPanel({
     : ""
   const canSubmit =
     !answered &&
-    canSubmitAnswer(
+    (canSubmitAnswer(
       qtype,
       state.selectedOption,
       state.textAnswer,
       state.blankAnswers,
       state.customAnswers,
-    )
+    ) ||
+      (isAiGradedQuestion(qtype) && attachments.ids.length > 0))
   const isLast = state.qIndex + 1 >= state.questions.length
 
   return (
@@ -387,6 +411,10 @@ export function LearnQuizPanel({
                 : "答错了"}
           </div>
 
+          {state.result.attachments && state.result.attachments.length > 0 && (
+            <MessageImages ids={state.result.attachments} />
+          )}
+
           {!correct && correctDisplay && (
             <div className="rounded-md border border-line-soft bg-paper px-3 py-2">
               <div className="mb-1 text-caption font-medium text-ink-tertiary">参考答案</div>
@@ -421,6 +449,30 @@ export function LearnQuizPanel({
               {isLast ? "看结果" : "下一题"}
               <ChevronRight className="h-3.5 w-3.5" />
             </Button>
+          </div>
+        </div>
+      )}
+
+      {!answered && isAiGradedQuestion(qtype) && (
+        <div className="mb-2 space-y-2">
+          {attachments.items.length > 0 && (
+            <AttachmentThumbnails items={attachments.items} onRemove={attachments.remove} />
+          )}
+          {attachments.error && <p className="text-caption text-danger">{attachments.error}</p>}
+          <div className="flex flex-wrap items-center gap-2">
+            <CaptureImageButton
+              onFiles={attachments.addFiles}
+              disabled={state.submitting || attachments.uploading}
+              className="border border-line"
+            />
+            <AttachImageButton
+              onFiles={attachments.addFiles}
+              disabled={state.submitting || attachments.uploading}
+              className="border border-line"
+            />
+            <span className="text-caption text-ink-tertiary">
+              {attachments.uploading ? "图片上传中…" : "主观题可以直接拍解答过程"}
+            </span>
           </div>
         </div>
       )}

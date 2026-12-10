@@ -268,7 +268,7 @@ export function StudyPlanPage() {
         kp?.title ? `知识点：${kp.title}` : "",
         label ? `我不太懂这个概念：${label}` : "",
         `我的问题：${question}`,
-        "两三句话说清楚就行，别直接给后面题目的答案。",
+        "解释一下这个概念就行了",
       ]
         .filter(Boolean)
         .join("\n")

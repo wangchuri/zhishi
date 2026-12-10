@@ -20,7 +20,9 @@ import {
   Calendar,
   Check,
   FileText,
+  Gamepad2,
   Globe,
+  Headphones,
   Home,
   LayoutGrid,
   List,
@@ -68,12 +70,20 @@ const PLUGIN_PAGE_ICONS: Readonly<Record<string, LucideIcon>> = {
   chat: MessageSquare,
   puzzle: Puzzle,
   zap: Zap,
+  headphones: Headphones,
+  audio: Headphones,
+  listening: Headphones,
+  gamepad: Gamepad2,
+  game: Gamepad2,
+  wordbook: BookOpen,
+  english: BookOpen,
 }
 
 /** 页面名与后端 ``PAGE_NAME_RE`` 对齐：小写字母开头，1–64 位。 */
 const PAGE_NAME_RE = /^[a-z][a-z0-9_-]{0,63}$/
 
 export type PluginNavSource = "builtin" | "external"
+export type PluginNavGroup = "plugins" | "main" | "learning"
 
 /** 一个可点击的插件页面导航条目 */
 export type PluginNavEntry = {
@@ -91,6 +101,8 @@ export type PluginNavEntry = {
   /** 点击跳转路由：``/plugins/{pluginId}/page/{pageName}`` */
   to: string
   source: PluginNavSource
+  /** 页面声明的侧栏分组，默认 plugins */
+  group: PluginNavGroup
 }
 
 export type PluginNavResult = {
@@ -178,6 +190,11 @@ function comparePlugins(
  * 排序：builtin 优先 → 插件名 → 插件 id → 页面声明顺序。
  * 上限：默认 ``PLUGIN_NAV_MAX_ITEMS``（5）；``total`` 始终是截断前数量。
  */
+function pageGroup(page: PluginPageSummary | null | undefined): PluginNavGroup {
+  const raw = typeof page?.nav === "string" ? page.nav.trim() : ""
+  return raw === "main" || raw === "learning" ? raw : "plugins"
+}
+
 export function buildPluginNavEntries(
   status: PluginsStatus | null | undefined,
   limit: number = PLUGIN_NAV_MAX_ITEMS,
@@ -198,10 +215,15 @@ export function buildPluginNavEntries(
   const seen = new Set<string>()
   for (const { source, plugin } of pool) {
     const pluginName = pluginDisplayName(plugin)
-    for (const page of pluginPages(plugin)) {
-      const pageName = typeof page?.name === "string" ? page.name.trim() : ""
-      // 名字不合法的页面条目点了也只会 404，直接跳过（后端也有同样的白名单）
-      if (!PAGE_NAME_RE.test(pageName)) continue
+    const validPages = pluginPages(plugin).filter((page) =>
+      PAGE_NAME_RE.test(typeof page?.name === "string" ? page.name.trim() : ""),
+    )
+    if (validPages.length === 0) continue
+    // 英语插件对外只保留一个侧栏入口，内部 听力/生词本/背单词 由 PluginPage 顶部 tab 切换。
+    // 其它插件仍按页面逐个展示，避免把不同插件的能力强行塞进同一个入口。
+    const pagesToShow = plugin.plugin_id === "english" ? validPages.slice(0, 1) : validPages
+    for (const page of pagesToShow) {
+      const pageName = String(page.name).trim()
       const key = `${plugin.plugin_id}::${pageName}`
       if (seen.has(key)) continue
       seen.add(key)
@@ -213,10 +235,11 @@ export function buildPluginNavEntries(
         pluginName,
         pageName,
         pageTitle,
-        label: pluginPageLabel(pluginName, pageTitle),
+        label: plugin.plugin_id === "english" ? pluginName : pluginPageLabel(pluginName, pageTitle),
         icon: pluginPageIcon(page?.icon),
         to: pluginPagePath(plugin.plugin_id, pageName),
         source,
+        group: pageGroup(page),
       })
     }
   }

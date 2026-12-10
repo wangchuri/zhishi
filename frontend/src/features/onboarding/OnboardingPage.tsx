@@ -329,7 +329,7 @@ export function OnboardingPage() {
   }
 
   return (
-    <div className="h-dvh overflow-hidden flex flex-col bg-paper text-ink">
+    <div className="h-full overflow-hidden flex flex-col bg-paper text-ink">
       <header className="h-16 px-6 sm:px-8 flex items-center justify-between border-b border-line-soft bg-paper shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <AppLogo size="sm" />

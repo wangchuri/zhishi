@@ -9,7 +9,6 @@ import {
   Puzzle,
   Settings,
   ListChecks,
-  Languages,
   Network,
 } from "lucide-react"
 
@@ -43,7 +42,6 @@ export const navGroups: NavGroup[] = [
     items: [
       { label: "知识图谱", to: "/study/graph", icon: Network },
       { label: "任务", to: "/tasks", icon: ListChecks },
-      { label: "试卷", to: "/exam-papers", icon: Languages },
       { label: "进度", to: "/analytics", icon: BarChart3 },
     ],
   },

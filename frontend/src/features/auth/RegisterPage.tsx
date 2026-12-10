@@ -217,7 +217,23 @@ export function RegisterPage() {
               className="mt-0.5 h-4 w-4 shrink-0 rounded-xs accent-sea"
             />
             <span>
-              我已年满 <strong className="text-ink">18 周岁</strong>，并同意《用户协议》与《隐私政策》。
+              我已年满 <strong className="text-ink">18 周岁</strong>，并同意
+              <Link
+                to="/terms"
+                onClick={(event) => event.stopPropagation()}
+                className="mx-0.5 font-medium text-sea underline-offset-2 hover:underline"
+              >
+                《用户协议》
+              </Link>
+              与
+              <Link
+                to="/privacy"
+                onClick={(event) => event.stopPropagation()}
+                className="mx-0.5 font-medium text-sea underline-offset-2 hover:underline"
+              >
+                《隐私政策》
+              </Link>
+              。
               {BRAND_CONFIG.name}只保存与学习相关的数据。
             </span>
           </label>

@@ -27,12 +27,16 @@ export function AppShell({ children, maxWidth = 1180, noPadding = false }: AppSh
   const { mobileMenuOpen, setMobileMenuOpen, sidebarCollapsed, setSidebarCollapsed } = useUI()
   const { pathname, search } = useLocation()
   const keyboardInset = useKeyboardInset()
+  const isDesktopShell =
+    typeof window !== "undefined" && Boolean((window as unknown as { zhishi?: { isElectron?: boolean } }).zhishi?.isElectron)
 
   useOverflowDebug(new URLSearchParams(search).has("overflow"), pathname)
 
   useEffect(() => {
     setMobileMenuOpen(false)
-  }, [pathname, setMobileMenuOpen])
+    // 桌面端所有页面统一成 Tina 的收起侧栏布局
+    if (isDesktopShell) setSidebarCollapsed(true)
+  }, [isDesktopShell, pathname, setMobileMenuOpen, setSidebarCollapsed])
 
   useEffect(() => {
     if (!mobileMenuOpen) return
@@ -47,7 +51,7 @@ export function AppShell({ children, maxWidth = 1180, noPadding = false }: AppSh
   const embedded = typeof window !== "undefined" && window.self !== window.top
   if (embedded) {
     return (
-      <div className="h-dvh w-full overflow-y-auto scroll-thin bg-paper p-3">
+      <div className="h-full w-full overflow-y-auto scroll-thin bg-paper p-3">
         <div
           className={cn("mx-auto w-full animate-page-in", noPadding && "h-full")}
           style={maxWidth ? { maxWidth } : undefined}
@@ -59,7 +63,7 @@ export function AppShell({ children, maxWidth = 1180, noPadding = false }: AppSh
   }
 
   return (
-    <div className="relative flex h-dvh overflow-hidden bg-paper text-ink">
+    <div className="relative flex h-full overflow-hidden bg-paper text-ink">
       {/* 手机端抽屉和展开中的平板窄轨都使用同一层级遮罩。 */}
       {mobileMenuOpen && (
         <div
@@ -78,7 +82,7 @@ export function AppShell({ children, maxWidth = 1180, noPadding = false }: AppSh
       {/* 手机是抽屉，平板是覆盖式窄轨，桌面侧栏才参与正文排版。 */}
       <div
         className={cn(
-          "shrink-0 flex flex-col h-dvh transition-all duration-200 z-[48]",
+          "shrink-0 flex flex-col h-full transition-all duration-200 z-[48]",
           "fixed left-0 top-0 bottom-0 md:static md:z-auto",
           "md:max-lg:relative md:max-lg:z-[48] md:max-lg:w-[72px]",
           "lg:rounded-r-workspace lg:bg-sidebar",
@@ -95,14 +99,11 @@ export function AppShell({ children, maxWidth = 1180, noPadding = false }: AppSh
             "flex-1 min-h-0 bg-paper",
             noPadding
               ? "overflow-hidden pb-[env(safe-area-inset-bottom)]"
-              : "overflow-y-auto overscroll-contain scroll-thin [scrollbar-gutter:stable] px-4 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 lg:px-8 lg:pt-6 lg:pb-8",
+              : "overflow-y-auto overscroll-contain scroll-thin [scrollbar-gutter:stable] px-4 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:px-6 lg:px-8 lg:pt-3 lg:pb-8",
           )}
           style={keyboardInset > 80 ? { paddingBottom: `${keyboardInset}px` } : undefined}
         >
-          <div
-            className={cn("mx-auto w-full animate-page-in", noPadding && "h-full")}
-            style={maxWidth ? { maxWidth } : undefined}
-          >
+          <div className={cn("w-full animate-page-in", noPadding && "h-full")}>
             {children}
           </div>
         </main>

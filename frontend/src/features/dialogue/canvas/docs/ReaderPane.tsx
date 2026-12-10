@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
+import { DictHover } from "@/components/blocks/DictHover"
 import { MarkdownWithMath } from "@/components/blocks/MarkdownWithMath"
 
 import type { DocLite } from "../types"
@@ -292,7 +293,9 @@ export function ReaderPane({
             </div>
             <div className="select-text text-body leading-8 text-ink-secondary">
               {!highlightWord ? (
-                <MarkdownWithMath>{segment.content}</MarkdownWithMath>
+                <DictHover>
+                  <MarkdownWithMath dictWords>{segment.content}</MarkdownWithMath>
+                </DictHover>
               ) : parts.map((part, i) =>
                 part.hit ? (
                   <mark

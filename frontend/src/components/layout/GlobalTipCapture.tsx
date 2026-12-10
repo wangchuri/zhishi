@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocation } from "react-router-dom"
-import { StickyNote } from "lucide-react"
+import { BookPlus, StickyNote } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { documentImageUrl, kbApi, notesApi } from "@/lib/api"
+import { lookupDict } from "@/lib/englishDict"
+import { addWordToDeck } from "@/lib/englishWordbook"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
 
@@ -204,7 +206,7 @@ export function GlobalTipCapture() {
   const location = useLocation()
   const editorRef = useRef<HTMLDivElement>(null)
   const pendingHtmlRef = useRef("")
-  const [anchor, setAnchor] = useState<{ html: string; text: string; x: number; y: number } | null>(null)
+  const [anchor, setAnchor] = useState<{ html: string; text: string; x: number; y: number; word?: string } | null>(null)
   const [open, setOpen] = useState(false)
   const [title, setTitle] = useState("")
   const [draftHtml, setDraftHtml] = useState("")
@@ -452,21 +454,60 @@ export function GlobalTipCapture() {
     }
   }
 
+  const saveAnchorWord = async () => {
+    const word = anchor?.word?.trim()
+    if (!word) return
+    const entry = await lookupDict(word)
+    const meanings = (entry.meanings || []).filter(Boolean)
+    if (meanings.length === 0) {
+      toast.error("没有查到释义，暂不能加入词表")
+      return
+    }
+    const result = await addWordToDeck({
+      word,
+      phonetic: entry.phonetic,
+      meanings,
+    })
+    if (!result.ok) {
+      toast.error(result.error || "加入词表失败")
+      return
+    }
+    toast.success(`已加入「${result.deckTitle || "我的词表"}」`)
+    setAnchor(null)
+    window.getSelection()?.removeAllRanges()
+  }
+
   return (
     <>
       {anchor && !open && (
-        <button
-          type="button"
-          data-tip-fab
-          onPointerDown={(e) => e.preventDefault()}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => openEditor(anchor.html, anchor.text)}
-          className="fixed z-[70] inline-flex items-center gap-1.5 min-h-11 min-w-11 h-10 px-4 rounded-full bg-action text-action-foreground text-caption font-medium shadow-float can-hover:hover:bg-action-hover transition-all duration-150 active:scale-95 touch-manipulation"
+        <div
+          className="fixed z-[70] flex items-center gap-1.5"
           style={{ left: anchor.x, top: anchor.y, transform: "translateX(-50%)" }}
         >
-          <StickyNote className="w-3.5 h-3.5" strokeWidth={2} />
-          tip
-        </button>
+          <button
+            type="button"
+            data-tip-fab
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => openEditor(anchor.html, anchor.text)}
+            className="inline-flex min-h-11 min-w-11 touch-manipulation items-center gap-1.5 rounded-full bg-action px-4 text-caption font-medium text-action-foreground shadow-float transition-all duration-150 can-hover:hover:bg-action-hover active:scale-95"
+          >
+            <StickyNote className="w-3.5 h-3.5" strokeWidth={2} />
+            tip
+          </button>
+          {anchor.word ? (
+            <button
+              type="button"
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void saveAnchorWord()}
+              className="inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-full border border-sea/30 bg-paper px-3 text-caption font-medium text-sea shadow-float transition-all duration-150 can-hover:hover:bg-sea-subtle active:scale-95"
+            >
+              <BookPlus className="w-3.5 h-3.5" strokeWidth={2} />
+              词表
+            </button>
+          ) : null}
+        </div>
       )}
 
       <Dialog

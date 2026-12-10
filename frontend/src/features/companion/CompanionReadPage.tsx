@@ -479,7 +479,7 @@ export function CompanionReadPage() {
 
   if (fullscreen) {
     return (
-      <div className="h-dvh bg-paper flex relative">
+      <div className="h-full bg-paper flex relative">
         {mainReader}
         {assistSidebar}
       </div>

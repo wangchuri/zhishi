@@ -14,6 +14,7 @@
  */
 
 import { getApiBase } from "@/lib/api"
+import { markDictUnavailable } from "@/lib/dictAvailability"
 
 export type EnglishDictEntry = {
   word: string
@@ -68,7 +69,10 @@ export function lookupDict(word: string, dictUrl?: string): Promise<EnglishDictE
     const empty: EnglishDictEntry = { word: key, meanings: [] }
     try {
       const res = await fetch(dictUrlFor(key, dictUrl), { credentials: "include" })
-      if (!res.ok) return empty
+      if (!res.ok) {
+        if (res.status === 403 || res.status === 404) markDictUnavailable()
+        return empty
+      }
       const data = (await res.json()) as EnglishDictEntry | null
       const entry: EnglishDictEntry = {
         word: key,

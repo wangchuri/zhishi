@@ -16,6 +16,9 @@ interface UIState {
 
 const UIContext = createContext<UIState | null>(null)
 
+const isElectronShell = () =>
+  typeof window !== "undefined" && Boolean((window as unknown as { zhishi?: { isElectron?: boolean } }).zhishi?.isElectron)
+
 export function UIProvider({ children }: { children: ReactNode }) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     const w = typeof window !== "undefined" ? window.innerWidth : 1280
@@ -42,6 +45,11 @@ export function UIProvider({ children }: { children: ReactNode }) {
       const prev = prevWidthRef.current
       const w = window.innerWidth
       prevWidthRef.current = w
+      // 桌面端折叠状态由用户点击标题栏按钮决定，窗口变化不强行展开
+      if (isElectronShell()) {
+        setMobileMenuOpen(false)
+        return
+      }
       if (w >= 768 && w < 1200) {
         if (prev < 768 || prev >= 1200) setSidebarCollapsed(true)
         setMobileMenuOpen(false)

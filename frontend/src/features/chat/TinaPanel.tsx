@@ -343,6 +343,8 @@ export function TinaPanel({
   const [canvasFullscreen, setCanvasFullscreen] = useState(false)
 
   const canvasHistory = useMemo(() => collectCanvasHistory(messages), [messages])
+  // Tina 已不再主动产出交互画布；没有引用/刷题/历史画布时不要再挂一个空的「画布列表」侧栏。
+  const showSidePane = Boolean(citationSidebarOpen || quizCanvas || activeCanvas || canvasHistory.length > 0)
   const [loadingHistory, setLoadingHistory] = useState(true)
   const [sessionReady, setSessionReady] = useState(false)
   const [collectionId, setCollectionId] = useState<string>("")
@@ -1301,6 +1303,7 @@ export function TinaPanel({
       </div>
 
       {/* ────── 右侧画布 / 引用来源（桌面内联侧栏） ────── */}
+      {showSidePane && (
       <div
         className={cn("hidden lg:flex min-h-0 h-full", canvasSide === "left" ? "lg:order-2" : "lg:order-3")}
         style={{ viewTransitionName: "canvas-pane" }}
@@ -1348,6 +1351,7 @@ export function TinaPanel({
           />
         )}
       </div>
+      )}
 
       {/* ────── 手机：画布全屏层（聊天流里的小预览点开后进来） ────── */}
       {canvasFullscreen && activeCanvas && (

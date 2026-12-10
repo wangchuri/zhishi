@@ -19,6 +19,18 @@ export function mapDocLite(raw: unknown): DocLite {
     type: typeof d.type === "string" ? d.type : typeof d.file_type === "string" ? d.file_type : undefined,
     status: typeof d.status === "string" ? d.status : undefined,
     zone: typeof d.zone === "string" ? d.zone : undefined,
+    materialKind:
+      typeof d.material_kind === "string"
+        ? d.material_kind
+        : typeof d.materialKind === "string"
+          ? d.materialKind
+          : undefined,
+    materialKindTitle:
+      typeof d.material_kind_title === "string"
+        ? d.material_kind_title
+        : typeof d.materialKindTitle === "string"
+          ? d.materialKindTitle
+          : undefined,
     questionCount: typeof d.questionCount === "number" ? d.questionCount : undefined,
     wordCount: typeof d.wordCount === "number" ? d.wordCount : undefined,
     updatedAt: typeof d.updatedAt === "string" ? d.updatedAt : undefined,

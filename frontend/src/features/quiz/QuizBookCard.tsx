@@ -21,7 +21,26 @@ type QuizBookCardProps = {
   onReparse?: (e: React.MouseEvent) => void
 }
 
-function genStatusBadge(doc: KnowledgeDoc, hasQuestions?: boolean) {
+function genStatusBadge(doc: KnowledgeDoc, hasQuestions?: boolean, processing?: boolean) {
+  if (processing) {
+    return (
+      <Badge variant="warning" size="sm" className="gap-1">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+        {doc.ocr_total_pages && doc.ocr_total_pages > 0
+          ? `入库中 ${doc.ocr_current_page ?? 0}/${doc.ocr_total_pages}`
+          : "入库中"}
+      </Badge>
+    )
+  }
+  if (doc.status === "failed") {
+    return <Badge variant="danger" size="sm">解析失败</Badge>
+  }
+  if (doc.material_kind) {
+    return <Badge variant="info" size="sm">{doc.material_kind_title || doc.material_kind}</Badge>
+  }
+  if (doc.material_kind_status === "pending") {
+    return <Badge variant="warning" size="sm">识别待补</Badge>
+  }
   if (doc.question_gen_status === "processing") {
     return <Badge variant="warning" size="sm">出题中</Badge>
   }
@@ -83,15 +102,21 @@ export function QuizBookCard({ doc, stats, onClick, onDelete, onReparse }: QuizB
   const [imgError, setImgError] = useState(false)
 
   const coverUrl = getThumbnailUrl(doc.id)
+  const processing = doc.status === "processing" || doc.ocr_status === "processing"
   const progress = stats && stats.total > 0 ? Math.round((stats.answered / stats.total) * 100) : 0
 
   return (
     <button
       type="button"
-      onClick={onClick}
-      className="group relative flex flex-col rounded-xl border border-line-soft bg-surface shadow-xs overflow-hidden
-                 transition-all duration-200 hover:shadow-md hover:border-primary/30 hover:-translate-y-0.5
-                 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 text-left w-full"
+      onClick={processing ? undefined : onClick}
+      disabled={processing}
+      className={cn(
+        "group relative flex flex-col rounded-xl border border-line-soft bg-surface shadow-xs overflow-hidden text-left w-full",
+        "transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+        processing
+          ? "cursor-wait opacity-70 saturate-50"
+          : "hover:shadow-md hover:border-primary/30 hover:-translate-y-0.5",
+      )}
     >
       {/* 封面图 */}
       <div className="relative aspect-[3/4] bg-gradient-to-br from-primary/10 to-surface-soft overflow-hidden">
@@ -176,9 +201,14 @@ export function QuizBookCard({ doc, stats, onClick, onDelete, onReparse }: QuizB
         <div className="text-small font-medium text-ink-primary line-clamp-1 leading-tight">
           {doc.name}
         </div>
+        {!doc.material_kind && doc.material_kind_status === "pending" ? (
+          <p className="text-caption leading-4 text-warning">
+            {doc.material_kind_error || "网络不好，已进入待补队列，稍后自动重试"}
+          </p>
+        ) : null}
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-2 flex-wrap min-w-0 flex-1">
-            {genStatusBadge(doc, (stats?.total ?? 0) > 0)}
+            {genStatusBadge(doc, (stats?.total ?? 0) > 0, processing)}
             {stats && stats.wrong > 0 && (
               <span className="text-caption text-danger">{stats.wrong} 错</span>
             )}

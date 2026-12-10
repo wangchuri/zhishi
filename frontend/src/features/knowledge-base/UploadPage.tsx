@@ -23,6 +23,7 @@ import { SegmentedTabs } from "@/components/ui/segmented-tabs"
 import { kbApi, systemApi, type MaterialKindItem } from "@/lib/api"
 import { notifyCompletedTasks } from "@/lib/taskNotify"
 import { toast } from "sonner"
+import { addPendingUpload, removePendingUpload } from "./pendingUploads"
 import type { DocumentGroupItem, KbCollection } from "@/types"
 
 const SUPPORTED_EXTENSIONS = [".txt", ".md", ".csv", ".json", ".html", ".htm", ".pdf", ".docx"]
@@ -327,6 +328,7 @@ export function UploadPage() {
 
         // 添加临时任务
         const tempId = `uploading-${Date.now()}-${file.name}`
+        const pendingId = addPendingUpload(file.name)
         setTasks((prev) => [
           { id: tempId, documentId: "", fileName: file.name, fileSize: file.size, status: "uploading" },
           ...prev,
@@ -353,6 +355,7 @@ export function UploadPage() {
           }
 
           if (res.status === "duplicate") {
+            removePendingUpload(pendingId)
             setTasks((prev) =>
               prev.map((t) =>
                 t.id === tempId
@@ -383,6 +386,7 @@ export function UploadPage() {
           setTasks((prev) => prev.map((t) => (t.id === tempId ? newTask : t)))
           pollStatus(newTask)
         } catch (err: any) {
+          removePendingUpload(pendingId)
           setTasks((prev) =>
             prev.map((t) =>
               t.id === tempId

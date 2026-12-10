@@ -9,6 +9,7 @@ import { TinaCrisisProvider } from "@/context/TinaCrisisContext"
 import { AppRoutes } from "@/routes"
 import { Toaster } from "@/components/ui/sonner"
 import { TinaEscapeOverlay } from "@/components/layout/TinaEscapeOverlay"
+import { DesktopTitlebar } from "@/components/layout/DesktopTitlebar"
 import { TinaCrisisLock } from "@/components/layout/TinaCrisisLock"
 import { GlobalTipCapture } from "@/components/layout/GlobalTipCapture"
 import { useActiveTime } from "@/hooks/useActiveTime"
@@ -103,9 +104,12 @@ function App() {
       storageKey="zhujian.theme"
       disableTransitionOnChange
     >
-      <ThemeMetaSync />
       <UIProvider>
-        <AuthProvider>
+        <div className="flex h-dvh flex-col overflow-hidden">
+          <DesktopTitlebar />
+          <div className="min-h-0 flex-1">
+            <ThemeMetaSync />
+            <AuthProvider>
           <BrowserRouter
             future={{
               v7_startTransition: true,
@@ -123,7 +127,9 @@ function App() {
               </TinaCrisisProvider>
             </SyncStatusProvider>
           </BrowserRouter>
-        </AuthProvider>
+            </AuthProvider>
+          </div>
+        </div>
       </UIProvider>
     </ThemeProvider>
   )

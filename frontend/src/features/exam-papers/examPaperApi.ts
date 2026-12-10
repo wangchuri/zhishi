@@ -52,5 +52,15 @@ export const examPaperApi = {
   get(documentId: string) {
     return request<ExamPaperDetail>("GET", `/api/v1/exam-papers/${encodeURIComponent(documentId)}`)
   },
+  submit(documentId: string, answers: Record<string, string>) {
+    return request<{
+      total: number
+      correct: number
+      wrong: number
+      unknown: number
+      unanswered: number
+      score: number
+    }>("POST", `/api/v1/exam-papers/${encodeURIComponent(documentId)}/submit`, { answers })
+  },
 }
 

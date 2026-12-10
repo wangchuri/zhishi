@@ -102,18 +102,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!isServerConfigured()) {
       return
     }
-    authApi
-      .status()
-      .then((s) => {
+    const bootstrap = async () => {
+      try {
+        let status = await authApi.status()
+        if (!status.authenticated) {
+          // 桌面端重启后 cookie 可能已过期，但账号凭据仍在：尝试设备级自动恢复
+          try {
+            const remote = await authApi.zhixuStatus()
+            if (remote.logged_in) {
+              await authApi.zhixuDeviceSession()
+              status = await authApi.status()
+            }
+          } catch {
+            /* 没有可恢复凭据：继续走登录页 */
+          }
+        }
         if (cancelled) return
-        setUsername(s.username ?? null)
-        if (!s.configured) setAuthPhase("need_setup")
-        else if (!s.authenticated) setAuthPhase("need_login")
+        setUsername(status.username ?? null)
+        if (!status.configured) setAuthPhase("need_setup")
+        else if (!status.authenticated) setAuthPhase("need_login")
         else setAuthPhase("authed")
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) setAuthPhase("unknown")
-      })
+      }
+    }
+    void bootstrap()
     return () => {
       cancelled = true
     }

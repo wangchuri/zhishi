@@ -834,7 +834,7 @@ export function SettingsPage() {
         {/* ─── MinerU 文档解析 ──────────────────────────── */}
         <SettingsSection
           title="MinerU 文档解析"
-          description="扫描件 / 图片 PDF 走 MinerU；文本型 PDF 若公式或结构缺失也会按下方策略自动走 MinerU。保存后写入 config.yml。"
+          description="扫描件解析优先走智序网关 OCR；下方 MinerU 配置仅作为网关不可用时的兜底。保存后写入 config.yml。"
         >
           {loading ? (
             <p className="text-body text-ink-soft">加载中…</p>
@@ -842,9 +842,9 @@ export function SettingsPage() {
             <div className="space-y-4">
               <div className="flex items-center justify-between gap-4 py-1">
                 <div className="min-w-0">
-                  <div className="text-[14px] font-medium text-ink">扫描件优先使用云端 OCR</div>
+                  <div className="text-[14px] font-medium text-ink">扫描件优先走智序网关 OCR</div>
                   <p className="mt-0.5 text-caption text-ink-soft">
-                    登录云端账号后无需自配 MinerU：扫描件优先走云端 OCR（每天 500 页 / 单次 50MB），不可用时自动回退至下方配置。
+                    登录智序后无需自配 MinerU：OCR 先走智序网关（每天 500 页 / 单次 50MB）；只有网关关闭或不可用时，才回退到下方 mineru.net / 本地配置。
                   </p>
                 </div>
                 <Switch
@@ -856,7 +856,7 @@ export function SettingsPage() {
               </div>
 
               <div>
-                <div className="text-small text-ink-soft mb-1.5 font-medium">解析方式</div>
+                <div className="text-small text-ink-soft mb-1.5 font-medium">MinerU 兜底方式</div>
                 <div className="inline-flex w-fit max-w-full overflow-x-auto items-center gap-0.5 p-1 rounded-full bg-paper-2 border border-line-light">
                   {(
                     [
