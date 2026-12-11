@@ -1,20 +1,29 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Link, Navigate, useNavigate } from "react-router-dom"
-import { Loader2, MailCheck, UserPlus } from "lucide-react"
+import { AlertCircle, CheckCircle2, Loader2, UserPlus } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
-import { authApi, isServerConfigured } from "@/lib/api"
+import { authApi, isServerConfigured, type ZhixuRegisterPolicy } from "@/lib/api"
+import { humanizeError } from "@/lib/errors"
+import { BRAND_CONFIG } from "@/lib/brand"
 import { useAuth } from "@/context/AuthContext"
 import { AppLogo } from "@/components/layout/AppLogo"
-import { AUTH_BUTTON_CLASS, AUTH_INPUT_CLASS, AuthScaffold } from "@/components/layout/AuthScaffold"
+import { hasFullWidthChars, PasswordField } from "./PasswordField"
+import { RegisterCaptcha, type CaptchaValue } from "./RegisterCaptcha"
+import {
+  AUTH_BUTTON_CLASS,
+  AUTH_INPUT_CLASS,
+  AuthMobileHeader,
+  AuthScaffold,
+} from "@/components/layout/AuthScaffold"
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 /** 验证码倒计时秒数（防重复点） */
 const RESEND_SECONDS = 60
 
 /**
- * 注册云端（zhixu）账号。
- * 流程：发验证码 → 填验证码 + 密码 → 注册 → 自动登录 → 回首页。
+ * 注册竹渐云端账号。
+ * 流程：发验证码 → 填验证码 + 密码 + 18 岁确认 → 注册 → 自动登录 → 回首页。
  */
 export function RegisterPage() {
   const navigate = useNavigate()
@@ -24,7 +33,7 @@ export function RegisterPage() {
   const [code, setCode] = useState("")
   const [password, setPassword] = useState("")
   const [confirm, setConfirm] = useState("")
-  /** 年满 18 周岁确认：zhixu 服务端硬性要求（协议 V1.6 §1.3），不勾不能注册 */
+  /** 年满 18 周岁确认：服务端硬性要求，不勾不能注册 */
   const [adult, setAdult] = useState(false)
   const [busy, setBusy] = useState(false)
   const [sending, setSending] = useState(false)
@@ -32,6 +41,12 @@ export function RegisterPage() {
   const [countdown, setCountdown] = useState(0)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
+  /** 云端注册策略（决定要不要人机校验、用哪种）；拿不到不阻断，交给云端兜底 */
+  const [policy, setPolicy] = useState<ZhixuRegisterPolicy | null>(null)
+  const [policyError, setPolicyError] = useState("")
+  const [captchaValue, setCaptchaValue] = useState<CaptchaValue>({})
+  /** 递增即让验证码控件重置（注册失败换一张，防重放） */
+  const [captchaReset, setCaptchaReset] = useState(0)
 
   // 倒计时：每秒减一，归零后按钮恢复可点
   useEffect(() => {
@@ -39,6 +54,23 @@ export function RegisterPage() {
     const timer = window.setTimeout(() => setCountdown((n) => n - 1), 1000)
     return () => window.clearTimeout(timer)
   }, [countdown])
+
+  // 注册策略：每次进页面都重新取，不缓存（provider / site_key 都可能被云端换）
+  useEffect(() => {
+    let cancelled = false
+    authApi
+      .zhixuRegisterPolicy()
+      .then((data) => {
+        if (!cancelled) setPolicy(data)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setPolicyError(humanizeError(err, { context: "auth" }).message)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   if (!isServerConfigured()) return <Navigate to="/setup" replace />
   if (authPhase === "authed") return <Navigate to="/" replace />
@@ -56,7 +88,7 @@ export function RegisterPage() {
       setCountdown(RESEND_SECONDS)
       setNotice("验证码已发送，请查收邮箱（也可能在垃圾箱里）")
     } catch (err) {
-      setError(err instanceof Error ? err.message : "验证码发送失败，请稍后重试")
+      setError(humanizeError(err, { context: "auth" }).message)
     } finally {
       setSending(false)
     }
@@ -75,9 +107,25 @@ export function RegisterPage() {
     }
     if (!EMAIL_RE.test(mail)) return setError("邮箱格式不对")
     if (password.length < 6) return setError("密码至少 6 位")
+    // 全角符号在密码里与半角不等价，注册时存进去、之后自己都复现不出来
+    if (hasFullWidthChars(password)) {
+      return setError("密码里含全角符号，已切换明文显示，请改成半角后重试")
+    }
     if (password !== confirm) return setError("两次输入的密码不一致")
     // 服务端会以 422 ADULT_CONFIRM_REQUIRED 拒绝，前端先拦一次，省一次请求
     if (!adult) return setError("请先确认已年满 18 周岁")
+
+    // 人机校验：云端要求就必须过（BUG-20261210-01），不在前端做任何「跳过」
+    const captchaCfg = policy?.captcha
+    const provider = (captchaCfg?.provider || "").toLowerCase()
+    if (captchaCfg?.enabled) {
+      if (provider === "turnstile" && !(captchaValue.token || "").trim()) {
+        return setError("请先完成人机校验（页面下方的校验框）")
+      }
+      if (provider === "image" && !(captchaValue.answer || "").trim()) {
+        return setError("请输入图中的验证码")
+      }
+    }
 
     setBusy(true)
     try {
@@ -88,9 +136,17 @@ export function RegisterPage() {
         confirmed_adult: true,
         agreed_terms: true,
         agreed_privacy: true,
+        captcha_token: captchaValue.token,
+        captcha_id: captchaValue.id,
+        captcha_answer: captchaValue.answer,
       })
     } catch (err) {
-      setError(err instanceof Error ? err.message : "注册失败，请检查验证码")
+      setError(humanizeError(err, { context: "auth" }).message)
+      // 注册失败后凭据可能已消费/过期：换一张，避免用户拿旧码反复撞
+      if (captchaCfg?.enabled) {
+        setCaptchaValue({})
+        setCaptchaReset((n) => n + 1)
+      }
       setBusy(false)
       return
     }
@@ -123,24 +179,18 @@ export function RegisterPage() {
 
   return (
     <AuthScaffold>
-      <div className="text-center mb-7 sm:mb-10">
-        <AppLogo size="lg" className="mx-auto mb-4" />
-        <h1 className="font-display text-display-xl text-paper">知拾</h1>
-        <p className="text-caption text-mist tracking-[0.16em] uppercase mt-2">
-          self-learning companion
-        </p>
-      </div>
+      <div className="w-full rounded-2xl border border-line-soft bg-surface/95 backdrop-blur-sm p-6 shadow-float sm:p-8">
+        <AuthMobileHeader />
 
-      <div className="bg-paper rounded-[4px] border border-line p-5 sm:p-8">
-        <div className="flex items-center gap-2.5 mb-2">
-          <MailCheck className="w-5 h-5 text-sea" strokeWidth={2} />
-          <h2 className="font-display text-display-m text-ink">注册云端账号</h2>
+        <div className="mb-6 flex flex-col items-center text-center">
+          <AppLogo size="lg" className="mb-3.5 shadow-card" />
+          <h2 className="text-section-title font-semibold text-ink-primary">创建账号</h2>
+          <p className="text-caption text-ink-secondary mt-1.5 leading-relaxed">
+            用邮箱注册{BRAND_CONFIG.name}账号，学习记录将在多台设备间自动同步
+          </p>
         </div>
-        <p className="text-caption text-ink-soft mb-6 leading-relaxed">
-          用邮箱注册，学习记录会在多台设备间同步。
-        </p>
 
-        <form className="space-y-4" onSubmit={submit} noValidate>
+        <form className="space-y-3.5" onSubmit={submit} noValidate>
           <input
             type="email"
             name="email"
@@ -176,63 +226,89 @@ export function RegisterPage() {
               disabled={sending || countdown > 0}
               className={cn(
                 AUTH_BUTTON_CLASS,
-                "shrink-0 px-4 text-small",
+                "shrink-0 px-4 text-small shadow-xs",
                 sending || countdown > 0
                   ? "bg-paper-2 text-ink-disabled border border-line cursor-not-allowed"
-                  : "bg-paper-2 text-ink border border-line hover:border-sea hover:text-sea",
+                  : "bg-surface text-ink border border-line can-hover:hover:border-sea can-hover:hover:text-sea",
               )}
             >
               {codeButtonLabel}
             </button>
           </div>
 
-          <input
-            type="password"
+          <PasswordField
+            value={password}
+            onChange={setPassword}
+            placeholder="密码"
             name="password"
             autoComplete="new-password"
             enterKeyHint="next"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="密码"
-            className={AUTH_INPUT_CLASS}
           />
-          <input
-            type="password"
+          <PasswordField
+            value={confirm}
+            onChange={setConfirm}
+            placeholder="确认密码"
             name="confirm-password"
             autoComplete="new-password"
             enterKeyHint="go"
-            value={confirm}
-            onChange={(e) => setConfirm(e.target.value)}
-            placeholder="确认密码"
-            className={AUTH_INPUT_CLASS}
           />
 
-          <label className="flex items-start gap-2.5 text-small text-ink-soft leading-relaxed cursor-pointer">
+          <RegisterCaptcha
+            captcha={policy?.captcha}
+            onChange={setCaptchaValue}
+            resetKey={captchaReset}
+          />
+
+          {policyError && (
+            <p className="text-[11px] leading-relaxed text-ink-tertiary">
+              没能读取注册策略（{policyError}），提交时以服务端校验为准。
+            </p>
+          )}
+
+          <label className="flex items-start gap-2.5 text-small text-ink-soft leading-relaxed cursor-pointer pt-0.5">
             <input
               type="checkbox"
               name="confirmed-adult"
               checked={adult}
               onChange={(e) => setAdult(e.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-[#1F5C5A]"
+              className="mt-0.5 h-4 w-4 shrink-0 rounded-xs accent-sea"
             />
             <span>
-              我已年满 <strong className="text-ink">18 周岁</strong>，并同意《用户协议》与《隐私政策》。
-              知拾只保存与学习相关的数据。
+              我已年满 <strong className="text-ink">18 周岁</strong>，并同意
+              <Link
+                to="/terms"
+                onClick={(event) => event.stopPropagation()}
+                className="mx-0.5 font-medium text-sea underline-offset-2 hover:underline"
+              >
+                《用户协议》
+              </Link>
+              与
+              <Link
+                to="/privacy"
+                onClick={(event) => event.stopPropagation()}
+                className="mx-0.5 font-medium text-sea underline-offset-2 hover:underline"
+              >
+                《隐私政策》
+              </Link>
+              。
+              {BRAND_CONFIG.name}只保存与学习相关的数据。
             </span>
           </label>
 
           {notice && !error && (
-            <div className="text-small px-3 py-2.5 rounded-[4px] border bg-sea-subtle border-sea/20 text-sea">
-              {notice}
+            <div className="flex items-start gap-2 text-small px-3 py-2.5 rounded-sm border bg-success-soft border-success/25 text-success">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={2} />
+              <span>{notice}</span>
             </div>
           )}
 
           {error && (
             <div
               role="alert"
-              className="text-small px-3 py-2.5 rounded-[4px] border bg-danger-soft border-danger/20 text-danger"
+              className="flex items-start gap-2 text-small px-3 py-2.5 rounded-sm border bg-danger-soft border-danger/25 text-danger"
             >
-              {error}
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" strokeWidth={2} />
+              <span>{error}</span>
             </div>
           )}
 
@@ -241,10 +317,10 @@ export function RegisterPage() {
             disabled={busy}
             className={cn(
               AUTH_BUTTON_CLASS,
-              "w-full",
+              "w-full shadow-xs",
               busy
-                ? "bg-ink-disabled text-paper cursor-not-allowed"
-                : "bg-ink text-paper hover:bg-sea",
+                ? "bg-paper-2 text-ink-disabled cursor-not-allowed"
+                : "bg-action text-action-foreground can-hover:hover:bg-action-hover",
             )}
           >
             {busy ? (
@@ -256,9 +332,9 @@ export function RegisterPage() {
           </button>
         </form>
 
-        <p className="mt-4 text-center text-small text-ink-soft">
+        <p className="mt-5 text-center text-small text-ink-soft">
           已有账号？
-          <Link to="/login" className="text-sea hover:underline">
+          <Link to="/login" className="ml-1 font-medium text-sea can-hover:hover:underline">
             登录
           </Link>
         </p>

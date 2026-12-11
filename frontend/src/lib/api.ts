@@ -140,6 +140,7 @@ export interface AuthStatus {
   configured: boolean
   authenticated: boolean
   username?: string | null
+  nickname?: string | null
 }
 
 /** 会话失效事件：AuthContext 监听后跳登录页 */
@@ -176,6 +177,31 @@ export interface ZhixuLoginResult {
 export interface ZhixuRegisterResult {
   ok?: boolean
   email?: string
+  [key: string]: unknown
+}
+
+/** GET /api/v1/auth/zhixu/register-policy（云端下发） */
+export interface ZhixuRegisterPolicy {
+  /** 人机校验：provider 决定客户端渲染哪种控件（turnstile / image） */
+  captcha?: {
+    enabled?: boolean
+    provider?: string
+    site_key?: string | null
+    [key: string]: unknown
+  } | null
+  invite_code_required?: boolean
+  blocked_email_domains?: string[]
+  [key: string]: unknown
+}
+
+/** GET /api/v1/auth/zhixu/register-captcha（仅 image provider） */
+export interface ZhixuRegisterCaptcha {
+  /** 图形码 data URL（答案不下发） */
+  image?: string
+  image_data_url?: string
+  captcha_id?: string
+  /** 过期秒数（云端可能不给，走默认） */
+  expires_in?: number
   [key: string]: unknown
 }
 
@@ -236,6 +262,23 @@ export const authApi = {
   me() {
     return request<{ username: string }>("GET", "/api/v1/auth/me")
   },
+  points() {
+    return request<{
+      balance: number
+      available: number
+      frozen_amount: number
+      display_balance: number
+      currency: string
+      recent_7d_daily_avg_spend?: number
+      as_of?: string
+    }>("GET", "/api/v1/auth/me/points")
+  },
+  storage() {
+    return request<{ used_bytes: number; limit_bytes: number; plan_name?: string | null }>(
+      "GET",
+      "/api/v1/auth/me/storage",
+    )
+  },
 
   // ─── 云端账号（zhixu）───────────────────────────────────
   /** 云端连接状态：服务器地址 + 已登录的邮箱 */
@@ -245,6 +288,13 @@ export const authApi = {
   /** 用 zhixu 账号登录（zhixu 拿邮箱当 username） */
   zhixuLogin(data: { username: string; password: string }) {
     return request<ZhixuLoginResult>("POST", "/api/v1/auth/zhixu/login", data)
+  },
+  /** 桌面端启动恢复：用本地持久化的 zhixu 凭据自动恢复登录态 */
+  zhixuDeviceSession() {
+    return request<{ ok: boolean; username: string; email: string; restored?: boolean }>(
+      "POST",
+      "/api/v1/auth/zhixu/device-session",
+    )
   },
   /** 注册 zhixu 账号（需要邮箱验证码）
    *
@@ -259,8 +309,27 @@ export const authApi = {
     confirmed_adult: boolean
     agreed_terms?: boolean
     agreed_privacy?: boolean
+    /** turnstile provider 的 widget token */
+    captcha_token?: string
+    /** image provider 的图形码 id + 用户输入 */
+    captcha_id?: string
+    captcha_answer?: string
   }) {
     return request<ZhixuRegisterResult>("POST", "/api/v1/auth/zhixu/register", data)
+  },
+  /**
+   * 注册策略：云端决定要不要人机校验、用哪种（BUG-20261210-01）。
+   * 不缓存——provider 与 site_key 都可能随时被云端换掉。
+   */
+  zhixuRegisterPolicy() {
+    return request<ZhixuRegisterPolicy>("GET", "/api/v1/auth/zhixu/register-policy")
+  },
+  /** 取图形验证码（仅 provider=image 时可用），返回图 + captcha_id */
+  zhixuRegisterCaptcha(scene: string = "register") {
+    return request<ZhixuRegisterCaptcha>(
+      "GET",
+      `/api/v1/auth/zhixu/register-captcha?scene=${encodeURIComponent(scene)}`,
+    )
   },
   /** 发邮箱验证码 */
   zhixuSendCode(data: { email: string }) {
@@ -2405,6 +2474,8 @@ export type PluginPageSummary = {
   name: string
   title: string
   icon?: string | null
+  /** 侧栏分组：plugins（默认）/ main / learning */
+  nav?: string | null
 }
 
 /** 一个插件页面（含后端严格校验过的组件树） */
@@ -3029,5 +3100,43 @@ export const studyPlanApi = {
     return request<
       { level_index: number; doubt_id: string } & import("@/types").StudyPlanDoubtEntry
     >("POST", `/api/v1/study-plans/${encodeURIComponent(planId)}/doubts`, data)
+  },
+}
+
+
+export type StorageItem = {
+  id: string
+  name: string
+  file_type?: string | null
+  local_bytes: number
+  cloud_bytes: number
+  local_cached: boolean
+  cloud_cached: boolean
+  paused: boolean
+  state: "local" | "cloud_only" | "synced" | "paused"
+}
+
+export const storageApi = {
+  items() {
+    return request<{ items: StorageItem[] }>("GET", "/api/v1/storage/items")
+  },
+  upload(docId: string) {
+    return request<{ ok: boolean; item: StorageItem }>(
+      "POST",
+      `/api/v1/storage/items/${encodeURIComponent(docId)}/upload`,
+    )
+  },
+  download(docId: string) {
+    return request<{ ok: boolean; item: StorageItem }>(
+      "POST",
+      `/api/v1/storage/items/${encodeURIComponent(docId)}/download`,
+    )
+  },
+  pause(docId: string, paused: boolean) {
+    return request<{ ok: boolean; item: StorageItem }>(
+      "POST",
+      `/api/v1/storage/items/${encodeURIComponent(docId)}/pause`,
+      { paused },
+    )
   },
 }

@@ -14,14 +14,13 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react"
+import { useNavigate } from "react-router-dom"
 import {
   BookOpen,
   CheckCircle2,
   ChevronRight,
   FileText,
   Loader2,
-  Maximize2,
-  Minimize2,
   Network,
   Play,
   Sparkles,
@@ -45,16 +44,19 @@ import {
   errorText,
   isPlanPending,
   isPlanReady,
-  levelsFromKeyPoints,
   levelsFromPlan,
   mapChapters,
+  hasDocProgress,
   readChapterProgress,
+  readSubpointProgress,
   sortDocsByRecent,
   writeChapterProgress,
   type LearnChapter,
   type LearnLevel,
 } from "./learn/logic"
 import type { CanvasCommonProps, DocLite } from "./types"
+import { examPaperApi } from "@/features/exam-papers/examPaperApi"
+import type { StudyPlanListItem } from "@/features/study/types"
 
 export type LearnCanvasProps = CanvasCommonProps & { activeDocId?: string }
 
@@ -67,18 +69,34 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
+/**
+ * 编排轮询的三个时间点。
+ *
+ * 后端 `create` 只负责排后台任务就返回 generating，真正出关卡要「补题 + 编排」两次打模型，
+ * 实测 130s 上下且波动很大。原来写死 90s 硬截止，于是编排明明还在跑，页面已经降级成
+ * 「生成超时」，而且降级后不再轮询 —— 后端稍后就绪也不会回填（BUG-08）。
+ *
+ * 这里改成：终止态（ready/failed）自己会结束循环，硬上限只用来防后端挂死；
+ * 超过软上限不降级，只把提示换成「耗时较长」。
+ */
+const PLAN_POLL_FIRST_MS = 1_600
+const PLAN_POLL_MAX_MS = 5_000
+const PLAN_POLL_SOFT_WARN_MS = 60_000
+const PLAN_POLL_HARD_LIMIT_MS = 480_000
+
 export function LearnCanvas({
   docs,
   docsAreDemo,
   onAskTina,
   full,
-  onMaximize,
   onToast,
   onOpenMode,
   activeDocId,
 }: LearnCanvasProps): JSX.Element {
+  const navigate = useNavigate()
   const [view, setView] = useState<View>("docs")
   const [activeDoc, setActiveDoc] = useState<DocLite | null>(null)
+  const [examDocIds, setExamDocIds] = useState<Set<string>>(new Set())
 
   const [chapters, setChapters] = useState<LearnChapter[]>([])
   const [chaptersStatus, setChaptersStatus] = useState("")
@@ -92,17 +110,57 @@ export function LearnCanvas({
   const [levels, setLevels] = useState<LearnLevel[]>([])
   const [planPhase, setPlanPhase] = useState<PlanPhase>("idle")
   const [planWarning, setPlanWarning] = useState("")
+  /** 编排超过软上限：提示从「正在安排」换成「耗时较长」，但不降级 */
+  const [planSlow, setPlanSlow] = useState(false)
+  /** 降级是否只因「等太久」而非真失败：此时同章计划可复用，按钮是「获取最新进度」 */
+  const [planFallbackReusable, setPlanFallbackReusable] = useState(false)
+  /** 编排已等待秒数：只让用户看到「还在动」，否则两分钟没反应会被当成卡死 */
+  const [planElapsed, setPlanElapsed] = useState(0)
   const [planNotice, setPlanNotice] = useState<PlanSourceNotice | null>(null)
   const [passedLevels, setPassedLevels] = useState<number[]>([])
 
   const [activeLevelIndex, setActiveLevelIndex] = useState<number | null>(null)
   const [quizLevelIndex, setQuizLevelIndex] = useState<number | null>(null)
+  const [passedSubpoints, setPassedSubpoints] = useState<string[]>([])
+  /** 其它章节正在后台编排的计划：资料卡下面展示，用户可以先去做别的 */
+  const [runningPlans, setRunningPlans] = useState<StudyPlanListItem[]>([])
+  /** 点某个小点测它自己的题；null 表示测整关 */
+  const [quizSubpointIndex, setQuizSubpointIndex] = useState<number | null>(null)
 
   const chaptersRequestRef = useRef(0)
   const planRunRef = useRef(0)
   const appliedActiveDocRef = useRef<string | null>(null)
 
-  const sortedDocs = useMemo(() => sortDocsByRecent(docs), [docs])
+  // 演示资料只用于展示画布能力，不进入「我的学习资料」列表，避免把演示数据当成用户的书。
+  // 某些设备/旧数据里 documents 没带 material_kind；用试卷列表兜底，
+  // 否则试卷会混进「学习资料」并被当成普通 PDF。
+  useEffect(() => {
+    if (docsAreDemo) return
+    let cancelled = false
+    examPaperApi
+      .list()
+      .then((res) => {
+        if (cancelled) return
+        setExamDocIds(new Set((res.papers ?? []).map((paper) => paper.document_id || paper.id)))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [docsAreDemo, docs.length])
+
+  const sortedDocs = useMemo(
+    () =>
+      docsAreDemo
+        ? []
+        : sortDocsByRecent(
+            docs.filter(
+              (doc) =>
+                doc.materialKind !== "exam_paper" && !examDocIds.has(doc.id),
+            ),
+          ),
+    [docs, docsAreDemo, examDocIds],
+  )
 
   // 画布卸载/切章时让在途的目录请求与计划轮询失效
   useEffect(
@@ -135,6 +193,11 @@ export function LearnCanvas({
 
   const openDoc = useCallback(
     (doc: DocLite) => {
+      // 试卷是已结构化的卷面，不走目录/章节学习，直接打开试卷视图
+      if (doc.materialKind === "exam_paper") {
+        navigate(`/exam-papers/${encodeURIComponent(doc.id)}`)
+        return
+      }
       if (docsAreDemo) {
         onToast("当前是演示资料，接上后端并上传资料后才能学习", "info")
         return
@@ -152,6 +215,8 @@ export function LearnCanvas({
       setActiveChapterIndex(null)
       setLevels([])
       setPassedLevels([])
+      setPassedSubpoints([])
+      setQuizSubpointIndex(null)
       setQuizLevelIndex(null)
       setActiveLevelIndex(null)
       setPlanPhase("idle")
@@ -159,7 +224,7 @@ export function LearnCanvas({
       setPlanNotice(null)
       void loadChapters(doc)
     },
-    [docsAreDemo, loadChapters, onToast],
+    [docsAreDemo, loadChapters, navigate, onToast],
   )
 
   // 壳层可选传 activeDocId：传了就直接进这本资料的目录页（只应用一次）
@@ -173,6 +238,30 @@ export function LearnCanvas({
     openDoc(target)
   }, [activeDoc?.id, activeDocId, openDoc, sortedDocs])
 
+  // 资料页轻量轮询后台编排；离开资料页就停，回来时重新拉。
+  useEffect(() => {
+    if (view !== "docs") return
+    let cancelled = false
+    const refresh = async () => {
+      try {
+        const res = await studyPlanApi.list()
+        if (cancelled) return
+        const next = (res?.plans || []).filter(
+          (plan) => plan.status === "pending" || plan.status === "generating",
+        )
+        setRunningPlans(next)
+      } catch {
+        /* 网络抖动不打断资料页 */
+      }
+    }
+    void refresh()
+    const timer = window.setInterval(refresh, 3000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [view])
+
   /**
    * 生成/复用一个章节的学习计划。
    *
@@ -180,23 +269,27 @@ export function LearnCanvas({
    * 直到 status=ready 且 levels 有内容（字段处理对齐 StudyPlanPage）。
    * 等待期间先用章节 keyPoints 把关卡列出来，用户不用盯着空白。
    */
-  const loadPlan = useCallback(async (doc: DocLite, chapter: LearnChapter) => {
+  const loadPlan = useCallback(async (doc: DocLite, chapter: LearnChapter, forceNew = false) => {
     const run = ++planRunRef.current
     setPlanPhase("loading")
     setPlanWarning("")
+    setPlanSlow(false)
+    setPlanFallbackReusable(false)
     setPlanNotice(null)
-    setLevels(levelsFromKeyPoints(chapter))
+    setLevels([])
     setActiveLevelIndex(null)
     setQuizLevelIndex(null)
 
     if (!chapter.hasRealId) {
       setPlanPhase("fallback")
-      setPlanWarning("目录里这一章没有章节 ID，先按章节知识点列关卡；生成学习计划需要后端章节数据。")
+      setPlanWarning("目录里这一章没有章节 ID，无法生成学习计划；请先刷新目录。")
       return
     }
 
-    const fallback = (reason: string) => {
+    const fallback = (reason: string, reusable = false) => {
       if (run !== planRunRef.current) return
+      setLevels([])
+      setPlanFallbackReusable(reusable)
       setPlanPhase("fallback")
       setPlanWarning(reason)
     }
@@ -209,6 +302,7 @@ export function LearnCanvas({
         setLevels(levelsFromPlan(plan))
         setPlanPhase("ready")
         setPlanWarning("")
+        setPlanSlow(false)
         setPlanNotice(planSourceNotice(plan.model))
         return true
       }
@@ -217,47 +311,62 @@ export function LearnCanvas({
 
     let plan: ChapterStudyPlan
     try {
-      plan = await studyPlanApi.create(doc.id, chapter.id)
+      plan = await studyPlanApi.create(doc.id, chapter.id, forceNew)
     } catch (error) {
-      fallback(`学习计划生成失败（${errorText(error)}），先按章节知识点列关卡。`)
+      fallback(`学习计划生成失败（${errorText(error)}），请点「重新排一次」重试。`)
       return
     }
     if (run !== planRunRef.current) return
     if (applyPlan(plan)) return
     if (plan.status === "failed") {
-      fallback(`学习计划生成失败${plan.error ? `：${plan.error}` : ""}，先按章节知识点列关卡。`)
+      fallback(`学习计划生成失败${plan.error ? `：${plan.error}` : ""}，请点「重新排一次」重试。`)
       return
     }
     // ready 却没有 levels，或返回了没见过的状态：再轮询也不会变，直接降级
     if (!isPlanPending(plan)) {
-      fallback("学习计划没有返回可用关卡，先按章节知识点列关卡；可以稍后重试。")
+      fallback("学习计划没有返回可用关卡，请点「重新排一次」重试。")
       return
     }
 
     const planId = plan.id
-    const deadline = Date.now() + 90_000
-    while (Date.now() < deadline) {
-      await sleep(1600)
+    const startedAt = Date.now()
+    let delay = PLAN_POLL_FIRST_MS
+    let slowNotified = false
+    while (Date.now() - startedAt < PLAN_POLL_HARD_LIMIT_MS) {
+      await sleep(delay)
+      // 先密后疏：前几秒反应快，后期一分钟两次就够，别把后端打满
+      delay = Math.min(Math.round(delay * 1.4), PLAN_POLL_MAX_MS)
       if (run !== planRunRef.current) return
+      if (!slowNotified && Date.now() - startedAt > PLAN_POLL_SOFT_WARN_MS) {
+        slowNotified = true
+        setPlanSlow(true)
+      }
       try {
         const latest = await studyPlanApi.get(planId)
         if (run !== planRunRef.current) return
         if (applyPlan(latest)) return
         if (latest.status === "failed") {
           fallback(
-            `学习计划生成失败${latest.error ? `：${latest.error}` : ""}，先按章节知识点列关卡。`,
+            `学习计划生成失败${latest.error ? `：${latest.error}` : ""}，请点「重新排一次」重试。`,
           )
           return
         }
         if (!isPlanPending(latest)) {
-          fallback("学习计划没有返回可用关卡，先按章节知识点列关卡；可以稍后重试。")
+          fallback("学习计划没有返回可用关卡，请点「重新排一次」重试。")
           return
         }
       } catch {
-        /* 单次轮询失败继续等，超时再降级 */
+        /* 单次轮询失败继续等，硬上限再降级 */
       }
     }
-    fallback("学习计划生成超时，先按章节知识点列关卡；可以稍后重试。")
+    // 走到这里 = 后端 8 分钟还没给出终止态。计划仍在后台排队，同章复用还在，
+    // 点一下「获取最新进度」就能接上，不需要重排。
+    const waited = Math.round((Date.now() - startedAt) / 1000)
+    fallback(
+      `学习计划还在后台编排（已等 ${waited} 秒），先按章节知识点列关卡；` +
+        "点「获取最新进度」可以接上，不用重排。",
+      true,
+    )
   }, [])
 
   const beginChapter = useCallback(
@@ -272,6 +381,7 @@ export function LearnCanvas({
       setActiveChapterIndex(chapterIndex)
       setOrchestratingChapterId(chapter.id)
       setPassedLevels(readChapterProgress(activeDoc.id, chapter.id))
+      setPassedSubpoints(readSubpointProgress(activeDoc.id, chapter.id))
       setActiveLevelIndex(null)
       setQuizLevelIndex(null)
       // 用户常常已经滚到底部点「开始学习」；新视图的标题在顶部，不滚上去会像没反应
@@ -285,6 +395,19 @@ export function LearnCanvas({
   )
 
   // 编排完成/降级后才切到关卡页；期间目录卡片显示“正在编排”动画
+  useEffect(() => {
+    if (planPhase !== "loading") {
+      setPlanElapsed(0)
+      return
+    }
+    const started = Date.now()
+    setPlanElapsed(0)
+    const timer = window.setInterval(() => {
+      setPlanElapsed(Math.round((Date.now() - started) / 1000))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [planPhase])
+
   useEffect(() => {
     if (!orchestratingChapterId) return
     if (planPhase === "ready" || planPhase === "fallback") {
@@ -341,7 +464,9 @@ export function LearnCanvas({
 
   const retryPlan = useCallback(() => {
     if (!activeDoc || !activeChapter) return
-    void loadPlan(activeDoc, activeChapter)
+    // 「重新排一次」必须 force_new：否则后端会按幂等直接复用刚生成的规则兜底计划，
+    // 界面看起来像没重新编排。
+    void loadPlan(activeDoc, activeChapter, true)
   }, [activeChapter, activeDoc, loadPlan])
 
   const teachLevel = useCallback(
@@ -356,8 +481,42 @@ export function LearnCanvas({
 
   const startLevelQuiz = useCallback((levelIndex: number) => {
     setActiveLevelIndex(levelIndex)
+    setQuizSubpointIndex(null)
     setQuizLevelIndex(levelIndex)
   }, [])
+
+  const startSubpointQuiz = useCallback((levelIndex: number, subpointIndex: number) => {
+    setActiveLevelIndex(levelIndex)
+    setQuizSubpointIndex(subpointIndex)
+    setQuizLevelIndex(levelIndex)
+  }, [])
+
+  const handleSubpointPassed = useCallback(
+    (levelIndex: number, subpointIndex: number) => {
+      if (!activeDoc || !activeChapter) return
+      const level = levels[levelIndex]
+      if (!level) return
+      const key = `${levelIndex}:${subpointIndex}`
+      const nextSubpoints = passedSubpoints.includes(key) ? passedSubpoints : [...passedSubpoints, key]
+      setPassedSubpoints(nextSubpoints)
+      const testable = level.subpoints
+        .map((sp, index) => ({ sp, index }))
+        .filter(({ sp }) => sp.questionIds.length > 0)
+      const allDone =
+        testable.length > 0 && testable.every(({ index }) => nextSubpoints.includes(`${levelIndex}:${index}`))
+      const nextLevels =
+        allDone && !passedLevels.includes(levelIndex)
+          ? [...passedLevels, levelIndex].sort((a, b) => a - b)
+          : passedLevels
+      if (nextLevels !== passedLevels) setPassedLevels(nextLevels)
+      writeChapterProgress(activeDoc.id, activeChapter.id, nextLevels, nextSubpoints)
+      setQuizSubpointIndex(null)
+      setQuizLevelIndex(null)
+      if (allDone) onToast(`第 ${levelIndex + 1} 关全部小点完成，通过！`, "success")
+      else onToast("这个小点通过", "success")
+    },
+    [activeChapter, activeDoc, levels, onToast, passedLevels, passedSubpoints],
+  )
 
   const handleLevelPassed = useCallback(
     (levelIndex: number) => {
@@ -365,10 +524,18 @@ export function LearnCanvas({
       if (passedLevels.includes(levelIndex)) return
       const next = [...passedLevels, levelIndex].sort((a, b) => a - b)
       setPassedLevels(next)
-      writeChapterProgress(activeDoc.id, activeChapter.id, next)
+      const level = levels[levelIndex]
+      const nextSubpoints = level
+        ? [...new Set([
+            ...passedSubpoints,
+            ...level.subpoints.map((_, index) => `${levelIndex}:${index}`),
+          ])]
+        : passedSubpoints
+      setPassedSubpoints(nextSubpoints)
+      writeChapterProgress(activeDoc.id, activeChapter.id, next, nextSubpoints)
       onToast(`第 ${levelIndex + 1} 关全部答对，通过！`, "success")
     },
-    [activeChapter, activeDoc, onToast, passedLevels],
+    [activeChapter, activeDoc, levels, onToast, passedLevels, passedSubpoints],
   )
 
   // 计划就绪把关卡换掉时，可能把正在测的关卡下标挤出范围
@@ -378,23 +545,19 @@ export function LearnCanvas({
     }
   }, [levels.length, quizLevelIndex])
 
+  const quizQuestionIds = useMemo(() => {
+    if (quizLevelIndex === null) return []
+    const level = levels[quizLevelIndex]
+    if (!level) return []
+    if (quizSubpointIndex === null) return level.subpoints.flatMap((sp) => sp.questionIds)
+    return level.subpoints[quizSubpointIndex]?.questionIds ?? []
+  }, [levels, quizLevelIndex, quizSubpointIndex])
+
   const chapterNo = (activeChapterIndex ?? 0) + 1
   const passedInChapter = passedLevels.filter((index) => index < levels.length).length
   const progressPercent = levels.length
     ? Math.round((passedInChapter / levels.length) * 100)
     : 0
-
-  const maximizeButton = (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      onClick={() => onMaximize(!full)}
-      title={full ? "还原画布" : "放大画布"}
-      aria-label={full ? "还原画布" : "放大画布"}
-    >
-      {full ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-    </Button>
-  )
 
   return (
     <div className={cn("w-full", full && "pb-6")}>
@@ -404,11 +567,10 @@ export function LearnCanvas({
             <div className="min-w-0">
               <h1 className="font-display text-display-l leading-tight text-ink">学习</h1>
               <p className="mt-1 text-caption text-ink-tertiary">
-                按最近学习排序 · 点一本资料，从目录一章一章学
+                按最近更新排序 · 点一本资料，从目录一章一章学
               </p>
             </div>
-            {maximizeButton}
-          </div>
+            </div>
 
           {sortedDocs.length === 0 ? (
             <div className="rounded-xl border border-line-soft bg-paper">
@@ -432,7 +594,12 @@ export function LearnCanvas({
                 )}
               >
                 {sortedDocs.map((doc) => (
-                  <LearnDocCard key={doc.id} doc={doc} onOpen={openDoc} />
+                  <LearnDocCard
+                    key={doc.id}
+                    doc={doc}
+                    onOpen={openDoc}
+                    runningPlans={runningPlans.filter((plan) => plan.document_id === doc.id)}
+                  />
                 ))}
               </div>
               <p className="mt-4 flex items-center gap-1.5 text-caption text-ink-disabled">
@@ -464,7 +631,7 @@ export function LearnCanvas({
                 <Network className="h-3.5 w-3.5" />
                 知识图谱
               </button>
-              {maximizeButton}
+              
             </div>
           </div>
 
@@ -537,12 +704,15 @@ export function LearnCanvas({
             <div className="space-y-2">
               {chapters.map((chapter, chapterIndex) => {
                 const open = openChapterId === chapter.id
+                const orchestrating = orchestratingChapterId === chapter.id
                 return (
                   <div
                     key={`${chapter.id}-${chapterIndex}`}
+                    aria-busy={orchestrating || undefined}
                     className={cn(
-                      "rounded-xl border bg-paper",
+                      "rounded-xl border bg-paper transition-colors",
                       open ? "border-sea/40" : "border-line-soft",
+                      orchestrating && "orchestrating-card",
                     )}
                   >
                     <button
@@ -569,7 +739,7 @@ export function LearnCanvas({
                         {orchestratingChapterId === chapter.id ? (
                           <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-sea">
                             <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2} />
-                            正在编排学习内容…
+                            正在编排学习内容…{planElapsed > 0 ? `（已 ${planElapsed} 秒）` : ""}
                           </span>
                         ) : null}
                       </span>
@@ -633,7 +803,7 @@ export function LearnCanvas({
             >
               ← <span className="truncate">{activeDoc.name}</span>
             </button>
-            {maximizeButton}
+            
           </div>
 
           <div className="mb-3">
@@ -658,7 +828,9 @@ export function LearnCanvas({
           {planPhase === "loading" && (
             <div className="mb-3 flex items-center gap-2 rounded-lg border border-line-soft bg-paper-2/60 px-3 py-2 text-caption text-ink-tertiary">
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-              Tina 正在安排本章关卡，先按目录知识点列出来…
+              {planSlow
+                ? "本章知识点较多，Tina 还在编排；可以先去别的章节，回来会接着取进度…"
+                : "Tina 正在安排本章关卡，先按目录知识点列出来…"}
             </div>
           )}
 
@@ -671,7 +843,7 @@ export function LearnCanvas({
                 </p>
               </div>
               <Button variant="secondary" size="sm" className="mt-2" onClick={retryPlan}>
-                重新排一次
+                {planFallbackReusable ? "获取最新进度" : "重新排一次"}
               </Button>
             </div>
           )}
@@ -703,7 +875,16 @@ export function LearnCanvas({
           ) : (
             <div className="space-y-2.5">
               {levels.map((level, levelIndex) => {
-                const passed = passedLevels.includes(levelIndex)
+                const testableSubpoints = level.subpoints.filter((sp) => sp.questionIds.length > 0)
+                const doneSubpoints = level.subpoints.filter((sp) =>
+                  passedSubpoints.includes(`${levelIndex}:${level.subpoints.indexOf(sp)}`),
+                ).length
+                const allSubpointsDone =
+                  testableSubpoints.length > 0 &&
+                  testableSubpoints.every((sp) =>
+                    passedSubpoints.includes(`${levelIndex}:${level.subpoints.indexOf(sp)}`),
+                  )
+                const passed = passedLevels.includes(levelIndex) || allSubpointsDone
                 const active = activeLevelIndex === levelIndex
                 const quizOpen = quizLevelIndex === levelIndex
                 return (
@@ -744,9 +925,11 @@ export function LearnCanvas({
                         <span className="mt-0.5 block text-caption text-ink-tertiary">
                           {passed
                             ? "已通过 · 点一下可以再让 Tina 讲讲"
-                            : level.questionCount > 0
-                              ? `计划里 ${level.questionCount} 道题 · 点一下让 Tina 讲`
-                              : "点一下让 Tina 讲这一关"}
+                            : level.subpoints.length > 0
+                              ? `${doneSubpoints}/${level.subpoints.length} 个小点完成 · 点小点问 Tina`
+                              : level.questionCount > 0
+                                ? `计划里 ${level.questionCount} 道题 · 点一下让 Tina 讲`
+                                : "点一下让 Tina 讲这一关"}
                         </span>
                       </button>
                       <Button
@@ -756,34 +939,73 @@ export function LearnCanvas({
                         disabled={quizOpen}
                         onClick={() => startLevelQuiz(levelIndex)}
                       >
-                        {passed ? "再测一次" : "我记住了，测我"}
+                        {testableSubpoints.length > 1
+                          ? passed ? "重测整关" : "整关测"
+                          : passed ? "再测一次" : "我记住了，测我"}
                       </Button>
                     </div>
 
-                    {level.points.length > 0 && (
+                    {level.subpoints.length > 0 && (
                       <div className="border-t border-line-light px-3 pb-2.5 pt-2 pl-12">
-                        <ul className="space-y-1">
-                          {level.points.slice(0, 4).map((point, pointIndex) => (
-                            <li
-                              key={`${pointIndex}-${point}`}
-                              className="flex gap-2 text-caption text-ink-secondary"
-                            >
-                              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-sea/50" />
-                              <span className="min-w-0 break-words">
-                                <MarkdownWithMath inline className="md-emphasis">
-                                  {point}
-                                </MarkdownWithMath>
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
-                        {level.points.length > 4 && (
-                          <p className="mt-1 text-caption text-ink-disabled">
-                            还有 {level.points.length - 4} 个要点…
-                          </p>
-                        )}
+                        <ol className="space-y-1.5">
+                          {level.subpoints.map((sp, spIndex) => {
+                            const done = passedSubpoints.includes(`${levelIndex}:${spIndex}`)
+                            const hasQuestions = sp.questionIds.length > 0
+                            return (
+                              <li key={`${spIndex}-${sp.title}`} className="flex items-start gap-2">
+                                <span
+                                  className={cn(
+                                    "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px]",
+                                    done ? "bg-success text-white" : "bg-paper-2 text-ink-tertiary",
+                                  )}
+                                >
+                                  {done ? <CheckCircle2 className="h-3 w-3" /> : spIndex + 1}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onAskTina(
+                                        `教我这个小点：${sp.title}（${level.title}）${sp.detail ? `。${sp.detail}` : ""}`,
+                                      )
+                                    }
+                                    className="w-full rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                                    title="让 Tina 讲这个小点"
+                                  >
+                                    <span
+                                      className={cn(
+                                        "break-words text-caption",
+                                        done ? "text-ink-secondary" : "text-ink",
+                                      )}
+                                    >
+                                      {sp.title}
+                                    </span>
+                                    {sp.detail ? (
+                                      <span className="mt-0.5 block break-words text-[11px] leading-4 text-ink-tertiary">
+                                        {sp.detail}
+                                      </span>
+                                    ) : null}
+                                  </button>
+                                </div>
+                                {hasQuestions ? (
+                                  done ? (
+                                    <span className="shrink-0 text-[11px] text-success">已通过</span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => startSubpointQuiz(levelIndex, spIndex)}
+                                      className="shrink-0 rounded-full border border-sea/30 px-2.5 py-1 text-[11px] font-medium text-sea transition-colors can-hover:hover:bg-sea/5"
+                                    >
+                                      测 {sp.questionIds.length} 题
+                                    </button>
+                                  )
+                                ) : null}
+                              </li>
+                            )
+                          })}
+                        </ol>
                         {level.tip && (
-                          <p className="mt-1.5 break-words text-caption text-ink-tertiary">
+                          <p className="mt-2 break-words text-caption text-ink-tertiary">
                             提示：{level.tip}
                           </p>
                         )}
@@ -796,8 +1018,16 @@ export function LearnCanvas({
                           documentId={activeDoc.id}
                           chapter={activeChapter}
                           level={level}
-                          onPassed={() => handleLevelPassed(levelIndex)}
-                          onClose={() => setQuizLevelIndex(null)}
+                          questionIds={quizQuestionIds}
+                          onPassed={() =>
+                            quizSubpointIndex === null
+                              ? handleLevelPassed(levelIndex)
+                              : handleSubpointPassed(levelIndex, quizSubpointIndex)
+                          }
+                          onClose={() => {
+                            setQuizLevelIndex(null)
+                            setQuizSubpointIndex(null)
+                          }}
                           onToast={onToast}
                           onAskTina={onAskTina}
                         />
@@ -811,7 +1041,7 @@ export function LearnCanvas({
 
           <p className="mt-4 flex items-center gap-1.5 text-caption text-ink-disabled">
             <Sparkles className="h-3.5 w-3.5" />
-            关卡来自学习计划；计划未就绪时先按章节知识点列 · 进度只保存在本机
+            关卡来自学习计划；生成失败请重试 · 进度只保存在本机
           </p>
         </div>
       )}
@@ -845,42 +1075,63 @@ function DocCover({ doc, className }: { doc: DocLite; className?: string }) {
   )
 }
 
-/** 默认视图的资料卡片：封面 / 书名 / 题数 / 最近学习 */
-function LearnDocCard({ doc, onOpen }: { doc: DocLite; onOpen: (doc: DocLite) => void }) {
+/** 默认视图的资料卡片：书名 / 类型 / 最近学习，不展示推算出来的题数和封面 */
+function LearnDocCard({
+  doc,
+  onOpen,
+  runningPlans = [],
+}: {
+  doc: DocLite
+  onOpen: (doc: DocLite) => void
+  runningPlans?: StudyPlanListItem[]
+}) {
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(doc)}
-      className="group flex w-full flex-col overflow-hidden rounded-xl border border-line-soft bg-surface text-left shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-    >
-      <div className="relative aspect-[3/4] overflow-hidden bg-gradient-to-br from-primary/10 to-surface-soft">
-        <DocCover
-          doc={doc}
-          className="h-full w-full transition-transform duration-300 group-hover:scale-[1.02]"
-        />
-        {doc.questionCount ? (
-          <span className="absolute right-2 top-2 rounded-full bg-surface/90 px-2 py-0.5 text-caption font-medium text-ink-primary shadow-xs backdrop-blur-sm">
-            {doc.questionCount} 题
-          </span>
-        ) : null}
-      </div>
-      <div className="space-y-1.5 p-3">
-        <div className="line-clamp-2 text-small font-medium leading-tight text-ink-primary">
-          {doc.name}
+    <div className="min-w-0">
+      <button
+        type="button"
+        onClick={() => onOpen(doc)}
+        className="group flex w-full items-start gap-3 rounded-xl border border-line-soft bg-surface p-3.5 text-left shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+      >
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <FileText className="h-5 w-5" strokeWidth={2} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="line-clamp-2 text-small font-medium leading-tight text-ink-primary">
+            {doc.name}
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-caption text-ink-tertiary">
+            <span className="rounded-[3px] border border-line-light px-1.5 py-0.5 text-[10px] uppercase tracking-wide">
+              {doc.type?.toUpperCase() || "DOC"}
+            </span>
+            <span>{hasDocProgress(doc.id) ? "有学习进度" : "还没开始学习"}</span>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-caption text-ink-tertiary">
-          <span className="rounded-[3px] border border-line-light px-1.5 py-0.5 text-[10px] uppercase tracking-wide">
-            {doc.type?.toUpperCase() || "DOC"}
-          </span>
-          <span>{doc.questionCount ? `${doc.questionCount} 题` : "题目待生成"}</span>
+        <ChevronRight className="mt-0.5 h-4 w-4 shrink-0 text-ink-disabled transition-colors group-hover:text-primary" strokeWidth={2} />
+      </button>
+
+      {runningPlans.length > 0 ? (
+        <div className="mt-1.5 space-y-1.5">
+          {runningPlans.map((plan) => (
+            <button
+              key={plan.id}
+              type="button"
+              onClick={() => onOpen(doc)}
+              title="后台正在编排，可以先去做别的；完成后回到学习页即可"
+              className="orchestrating-card flex w-full items-center gap-2 rounded-xl border border-line-soft bg-paper px-3 py-2 text-left"
+            >
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sea" strokeWidth={2} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-caption text-ink">
+                  {plan.chapter_title || "学习内容"}编排中
+                </span>
+                <span className="mt-0.5 block text-[11px] text-ink-tertiary">
+                  可以先去忙别的，完成后回来看
+                </span>
+              </span>
+            </button>
+          ))}
         </div>
-        <div className="text-caption text-ink-disabled">
-          {doc.updatedAt ? `最近学习 ${formatUpdatedAt(doc.updatedAt)}` : "还没开始学习"}
-        </div>
-      </div>
-    </button>
+      ) : null}
+    </div>
   )
 }
-
-
-

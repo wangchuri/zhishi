@@ -28,8 +28,6 @@ import {
   AlertCircle,
   Library,
   Loader2,
-  Maximize2,
-  Minimize2,
   Network,
   RotateCcw,
   Sparkles,
@@ -1178,12 +1176,6 @@ export function GraphCanvas(props: GraphCanvasProps): JSX.Element {
           </ToolButton>
           <ToolButton label="复位" onClick={resetView}>
             <RotateCcw className="h-3.5 w-3.5" />
-          </ToolButton>
-          <ToolButton
-            label={props.full ? "还原画布" : "放大到整页"}
-            onClick={() => props.onMaximize(!props.full)}
-          >
-            {props.full ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
           </ToolButton>
         </div>
       </div>

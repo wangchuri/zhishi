@@ -59,6 +59,8 @@ export const DocsCanvas = forwardRef<DocsCanvasHandle, CanvasCommonProps>(functi
     docs,
     docsAreDemo,
     onToast,
+    full,
+    onMaximize,
     previewFile,
     onPreviewConsumed,
     onReadingContext,
@@ -85,6 +87,8 @@ export const DocsCanvas = forwardRef<DocsCanvasHandle, CanvasCommonProps>(functi
   const [detailError, setDetailError] = useState<string | null>(null)
 
   const mergedDocs = useMemo(() => {
+    // 试卷也保留在画布资料列表里：它同样可以让 Tina 边读边解释，
+    // 只是点击后留在画布内打开，不再整页跳去试卷路由。
     const seen = new Set(docs.map((doc) => doc.id))
     return [...docs, ...importedDocs.filter((doc) => !seen.has(doc.id))]
   }, [docs, importedDocs])
@@ -317,6 +321,8 @@ export const DocsCanvas = forwardRef<DocsCanvasHandle, CanvasCommonProps>(functi
             onBack={() => setView("detail")}
             onToast={onToast}
             onReadingContext={onReadingContext}
+            full={full}
+            onMaximize={onMaximize}
           />
         )
       ) : view === "detail" && activeDoc ? (

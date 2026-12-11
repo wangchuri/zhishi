@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Tina 工作台 · 对话优先壳层（/tina）
  *
  * 布局：左/中 = 问候 + 2x2 快捷卡片 + 消息流 + 输入框；右侧 = 多功能画布。
@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { BookMarked, MessageSquareText, PanelLeftOpen, Plus, Sparkles } from "lucide-react"
+import { BookMarked, MessageSquareText, PanelLeftClose, PanelLeftOpen, Plus, Sparkles } from "lucide-react"
 import { toast } from "sonner"
 
 import { AppShell } from "@/components/layout/AppShell"
@@ -34,6 +34,7 @@ import { Composer } from "./Composer"
 import { QuickCards } from "./QuickCards"
 import { isCanvasMode } from "./canvasModes"
 import { TinaCanvasPanel } from "./TinaCanvasPanel"
+import { TinaFacePanel } from "@/features/chat/TinaFacePanel"
 import { parseReplyCommands } from "./commands"
 import { useTinaChat } from "./useTinaChat"
 import type { TinaChatMessage } from "./useTinaChat"
@@ -42,6 +43,7 @@ import { greetingFor , stripMoodMarkup } from "./utils"
 import type { AskTina, CanvasMode, DocsCanvasHandle, ReaderCommand, ReadingContext } from "./canvas/types"
 
 const CANVAS_WIDTH_KEY = "zhishi.tina.canvasWidth"
+const CANVAS_SIDE_KEY = "zhishi.tina.canvasSide"
 const DEFAULT_CANVAS_WIDTH = 440
 const MIN_CANVAS_WIDTH = 300
 const MAX_CANVAS_RATIO = 0.72
@@ -57,6 +59,14 @@ function readCanvasWidth(): number {
     /* localStorage 不可用就回默认值 */
   }
   return DEFAULT_CANVAS_WIDTH
+}
+
+function readCanvasSide(): "left" | "right" {
+  try {
+    return localStorage.getItem(CANVAS_SIDE_KEY) === "left" ? "left" : "right"
+  } catch {
+    return "right"
+  }
 }
 
 function TypingDots() {
@@ -131,10 +141,7 @@ function MessageRow({
 function WelcomeBlock({ onPick, disabled }: { onPick: (text: string) => void; disabled: boolean }) {
   return (
     <div className="animate-msg-in">
-      <p className="text-body leading-relaxed text-ink">
-        我是 Tina。可以从上面的卡片开始，也可以直接把问题丢给我——我能读你的资料、按目录讲、用题库测你。
-      </p>
-      <div className="mt-3 pl-9">
+      <div className="pl-9">
         <div className="flex items-center gap-1.5 text-caption text-ink-tertiary">
           <Sparkles className="h-3.5 w-3.5 text-sea" strokeWidth={2} />
           试试这样说
@@ -238,7 +245,20 @@ export function DialogueFirstPage() {
     loadSession,
   } = useTinaChat()
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [topbarActionsSlot, setTopbarActionsSlot] = useState<HTMLElement | null>(null)
+  const tinaFaceOn = useMemo(
+    () =>
+      messages.reduce((on, message) => {
+        if (message.role === "user" && message.text.trim() === "/tina") return !on
+        return on
+      }, false),
+    [messages],
+  )
   const [historySessions, setHistorySessions] = useState<TinaSessionItem[]>([])
+
+  useEffect(() => {
+    setTopbarActionsSlot(document.getElementById("topbar-tina-actions"))
+  }, [])
 
   const refreshHistory = useCallback(async () => {
     try {
@@ -267,6 +287,7 @@ export function DialogueFirstPage() {
     return null
   })
   const [full, setFull] = useState(false)
+  const [canvasSide, setCanvasSide] = useState<"left" | "right">(readCanvasSide)
   const [canvasWidth, setCanvasWidth] = useState(readCanvasWidth)
   const [pendingCommands, setPendingCommands] = useState<ReaderCommand[]>([])
   const [importAsk, setImportAsk] = useState<{ name?: string } | null>(null)
@@ -310,6 +331,26 @@ export function DialogueFirstPage() {
       /* ignore */
     }
   }, [])
+
+  const swapCanvasSide = useCallback(() => {
+    const next = canvasSide === "left" ? "right" : "left"
+    const apply = () => {
+      setCanvasSide(next)
+      try {
+        localStorage.setItem(CANVAS_SIDE_KEY, next)
+      } catch {
+        /* ignore */
+      }
+    }
+    const doc = document as Document & {
+      startViewTransition?: (callback: () => void) => { finished: Promise<void> }
+    }
+    if (typeof doc.startViewTransition === "function") {
+      doc.startViewTransition(apply)
+    } else {
+      apply()
+    }
+  }, [canvasSide])
 
   const handleToast = useCallback((message: string, kind: "info" | "success" | "error" = "info") => {
     if (!message) return
@@ -568,14 +609,49 @@ export function DialogueFirstPage() {
   const hasMessages = messages.length > 0
   const heroCollapsed = hasMessages || Boolean(reading)
 
+  const tinaActions = (
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => setHistoryOpen((value) => !value)}
+        title={historyOpen ? "收起历史会话" : "展开历史会话"}
+        className={
+          historyOpen
+            ? "inline-flex items-center gap-1 rounded-[6px] border border-sea/40 bg-sea-subtle px-2.5 py-1 text-caption text-sea"
+            : "inline-flex items-center gap-1 rounded-[6px] border border-line-soft bg-paper px-2.5 py-1 text-caption text-ink-soft transition-colors hover:border-sea/40 hover:text-sea"
+        }
+      >
+        {historyOpen ? (
+          <PanelLeftClose className="h-3.5 w-3.5" strokeWidth={2} />
+        ) : (
+          <PanelLeftOpen className="h-3.5 w-3.5" strokeWidth={2} />
+        )}
+        历史
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          startNew()
+          changeMode(null)
+        }}
+        title="新对话"
+        className="inline-flex items-center gap-1 rounded-[6px] border border-line-soft bg-paper px-2.5 py-1 text-caption text-ink-soft transition-colors hover:border-sea/40 hover:text-sea"
+      >
+        <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+        新对话
+      </button>
+    </div>
+  )
+
   return (
     <AppShell noPadding maxWidth={null}>
-      <div className="relative flex h-full min-h-0">
+      <div className={cn("relative flex h-full min-h-0", canvasSide === "left" && "flex-row-reverse")}>
         <TinaHistorySidebar
           open={historyOpen}
           onOpenChange={setHistoryOpen}
           onNewSession={startNew}
           hideCollapsedRail
+          hideHeaderActions
           sessions={historySessions}
           sessionId={sessionId}
           onSelect={(session) => void loadSession(session.id)}
@@ -588,31 +664,8 @@ export function DialogueFirstPage() {
 
         {/* ── 左/中：对话区 ── */}
         <section className="relative flex min-w-0 flex-1 flex-col">
-          {!historyOpen ? (
-            <div className="absolute left-3 top-3 z-20 flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(true)}
-                title="展开历史会话"
-                className="inline-flex items-center gap-1 rounded-[6px] border border-line-soft bg-paper/90 px-2.5 py-1.5 text-caption text-ink-soft shadow-xs backdrop-blur transition-colors hover:border-sea/40 hover:text-sea"
-              >
-                <PanelLeftOpen className="h-3.5 w-3.5" strokeWidth={2} />
-                历史
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  startNew()
-                  changeMode(null)
-                }}
-                title="新对话"
-                className="inline-flex items-center gap-1 rounded-[6px] border border-line-soft bg-paper/90 px-2.5 py-1.5 text-caption text-ink-soft shadow-xs backdrop-blur transition-colors hover:border-sea/40 hover:text-sea"
-              >
-                <Plus className="h-3.5 w-3.5" strokeWidth={2} />
-                新对话
-              </button>
-            </div>
-          ) : null}
+          {topbarActionsSlot ? createPortal(tinaActions, topbarActionsSlot) : null}
+          <div className="absolute left-3 top-3 z-20 md:hidden">{tinaActions}</div>
           <div
             ref={scrollRef}
             className="scroll-thin min-h-0 flex-1 overflow-y-auto"
@@ -645,6 +698,12 @@ export function DialogueFirstPage() {
                       className="mt-1 hidden h-12 w-16 shrink-0 text-sea/60 sm:block"
                     />
                   </header>
+
+                  {tinaFaceOn ? (
+                    <div className="mt-3 rounded-2xl border border-line-light bg-paper-2/45 px-4 py-2">
+                      <TinaFacePanel mood="NORMAL" speaking={false} />
+                    </div>
+                  ) : null}
 
                   <QuickCards onOpen={changeMode} className="mt-5" />
 
@@ -734,6 +793,7 @@ export function DialogueFirstPage() {
           busy={busy}
           onModeChange={changeMode}
           onFullChange={setFull}
+          onSwapSide={swapCanvasSide}
           onWidthChange={updateCanvasWidth}
           onAskTina={handleAskFromCanvas}
           onToast={handleToast}

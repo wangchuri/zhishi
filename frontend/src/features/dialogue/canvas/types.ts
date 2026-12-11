@@ -15,6 +15,8 @@ export type DocLite = {
   type?: string
   status?: string
   zone?: string
+  materialKind?: string
+  materialKindTitle?: string
   questionCount?: number
   wordCount?: number
   updatedAt?: string

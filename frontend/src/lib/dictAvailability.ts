@@ -13,28 +13,37 @@ import { PLUGINS_CHANGED_EVENT } from "@/features/settings/pluginEvents"
 const ENGLISH_PLUGIN_ID = "english"
 
 let cached: boolean | null = null
+let cachedAt = 0
 let inflight: Promise<boolean> | null = null
+const CACHE_TTL_MS = 5000
 
 function compute(st: Awaited<ReturnType<typeof systemApi.getPlugins>>): boolean {
   const all = [...(st.builtin ?? []), ...(st.external ?? [])]
   const english = all.find((p) => p.plugin_id === ENGLISH_PLUGIN_ID)
   if (!english) return false
   if (english.enabled === false) return false
+  // 不能只看 enabled：插件可能刚停用、进程还没 reload，或者启动失败。
+  // 真正的判据是「/dict 路由有没有注册」；注册表里没有这个路由就不挂词条交互。
+  if (Array.isArray(english.routes) && !english.routes.includes("/dict")) return false
   // 状态机：ready 才代表注册完成、/dict 已挂上；其它状态按不可用处理
   return english.state === undefined || english.state === "ready"
 }
 
-function load(): Promise<boolean> {
-  if (cached !== null) return Promise.resolve(cached)
+function load(force = false): Promise<boolean> {
+  if (!force && cached !== null && Date.now() - cachedAt < CACHE_TTL_MS) {
+    return Promise.resolve(cached)
+  }
   if (inflight) return inflight
   inflight = systemApi
     .getPlugins()
     .then((st) => {
       cached = compute(st)
+      cachedAt = Date.now()
       return cached
     })
     .catch(() => {
       cached = false
+      cachedAt = Date.now()
       return false
     })
     .finally(() => {
@@ -46,7 +55,20 @@ function load(): Promise<boolean> {
 /** 插件启停/安装后调用：让下一次查询重新拉状态 */
 export function invalidateDictAvailability(): void {
   cached = null
+  cachedAt = 0
   inflight = null
+}
+
+/**
+ * 查词接口返回 404/403 时调用：插件大概率已被停用。
+ * 直接把缓存标成不可用，并广播一次插件变更事件，让已挂载的词条浮窗立即收起。
+ */
+export function markDictUnavailable(): void {
+  cached = false
+  inflight = null
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(PLUGINS_CHANGED_EVENT))
+  }
 }
 
 /**
@@ -60,19 +82,27 @@ export function useEnglishDictAvailable(): boolean {
 
   useEffect(() => {
     let cancelled = false
-    void load().then((value) => {
-      if (!cancelled) setAvailable(value)
-    })
-    const onChange = () => {
-      invalidateDictAvailability()
-      void load().then((value) => {
+    const refresh = (force: boolean) => {
+      void load(force).then((value) => {
         if (!cancelled) setAvailable(value)
       })
     }
+    // 组件挂载时强制重查：插件刚启用/停用时可能只剩旧缓存，
+    // 不能因为 cached=false 就永远不显示词条。
+    refresh(true)
+    const onChange = () => {
+      invalidateDictAvailability()
+      refresh(true)
+    }
+    const onFocus = () => refresh(true)
     window.addEventListener(PLUGINS_CHANGED_EVENT, onChange)
+    window.addEventListener("focus", onFocus)
+    document.addEventListener("visibilitychange", onFocus)
     return () => {
       cancelled = true
       window.removeEventListener(PLUGINS_CHANGED_EVENT, onChange)
+      window.removeEventListener("focus", onFocus)
+      document.removeEventListener("visibilitychange", onFocus)
     }
   }, [])
 

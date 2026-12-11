@@ -10,8 +10,9 @@
  */
 
 import { useEffect, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import type { CSSProperties, MouseEvent as ReactMouseEvent, RefObject } from "react"
-import { Maximize2, Minimize2, PanelRightOpen, X } from "lucide-react"
+import { ArrowLeftRight, PanelRightOpen, X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { CANVAS_MODE_META, MODE_ORDER } from "./canvasModes"
@@ -37,6 +38,8 @@ export type TinaCanvasPanelProps = {
   busy?: boolean
   onModeChange: (mode: CanvasMode | null) => void
   onFullChange: (full: boolean) => void
+  /** 交换 Tina 与画布左右位置 */
+  onSwapSide?: () => void
   onWidthChange: (width: number) => void
   onAskTina: AskTina
   onToast: CanvasCommonProps["onToast"]
@@ -73,6 +76,7 @@ export function TinaCanvasPanel({
   busy = false,
   onModeChange,
   onFullChange,
+  onSwapSide,
   onWidthChange,
   onAskTina,
   onToast,
@@ -82,6 +86,7 @@ export function TinaCanvasPanel({
   onDocsChanged,
 }: TinaCanvasPanelProps) {
   const [docsSubview, setDocsSubview] = useState("list")
+  const [canvasHeaderSlot, setCanvasHeaderSlot] = useState<HTMLElement | null>(null)
   // 拖拽期间挂 window 监听；组件卸载时兜底移除，避免切页后残留
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -101,6 +106,16 @@ export function TinaCanvasPanel({
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [full, onFullChange])
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)")
+    const update = () => {
+      setCanvasHeaderSlot(mq.matches ? document.getElementById("topbar-canvas-actions") : null)
+    }
+    update()
+    mq.addEventListener("change", update)
+    return () => mq.removeEventListener("change", update)
+  }, [])
 
   const startDrag = (e: ReactMouseEvent) => {
     e.preventDefault()
@@ -198,6 +213,68 @@ export function TinaCanvasPanel({
     return <MorePanel />
   }
 
+  const renderCanvasHeader = (inTopbar: boolean) => (
+    <div
+      className={cn(
+        "flex items-center gap-1.5",
+        inTopbar
+          ? "relative"
+          : "shrink-0 justify-end border-b border-line-soft bg-paper/80 px-2.5 py-2",
+      )}
+    >
+      <div
+        className="flex flex-wrap items-center justify-end gap-1"
+        role="tablist"
+        aria-label="画布模式"
+      >
+        {MODE_ORDER.map((item) => {
+          const itemMeta = CANVAS_MODE_META[item]
+          const Icon = itemMeta.icon
+          const active = item === mode
+          return (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onModeChange(item)}
+              title={itemMeta.title}
+              className={cn(
+                "inline-flex h-8 shrink-0 items-center justify-center rounded-full transition-all duration-200",
+                active
+                  ? "gap-1.5 bg-sea px-3 text-paper shadow-sm"
+                  : "w-8 text-ink-tertiary hover:bg-surface-soft hover:text-ink",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" strokeWidth={2} />
+              {active ? <span className="text-[11px] font-medium">{itemMeta.title}</span> : null}
+            </button>
+          )
+        })}
+      </div>
+      {onSwapSide && !full ? (
+        <button
+          type="button"
+          onClick={onSwapSide}
+          title="切换 Tina / 页面位置"
+          aria-label="切换 Tina 和画布位置"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
+        >
+          <ArrowLeftRight className="h-4 w-4" />
+        </button>
+      ) : null}
+      <button
+        type="button"
+        onClick={() => onModeChange(null)}
+        title="收起画布"
+        aria-label="收起画布"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    </div>
+  )
+
   return (
     <aside
       className={cn(
@@ -205,7 +282,10 @@ export function TinaCanvasPanel({
         // 非全屏时才是贴边的侧栏（relative + 可拖宽度）；全屏必须去掉这两个，
         // 否则 relative / lg:w-[var] 会盖过 fixed/w-full（实测全屏只有 760px 宽）
         !full && "animate-canvas-expand relative overflow-hidden transition-[width,opacity] duration-300 ease-out",
-        !full && mode ? "lg:w-[var(--canvas-w)]" : "lg:w-0 lg:border-l-0 lg:opacity-0 lg:pointer-events-none",
+        // 三个分支必须互斥：全屏时**不能**再挂 lg:w-*，否则 lg:w-0 会盖过 w-full，
+        // 画布宽度算成 0（勾「不需要 Tina 辅导」→ 自动全屏 → 题目全挤成一条竖线）。
+        !full && mode && "lg:w-[var(--canvas-w)]",
+        !full && !mode && "lg:w-0 lg:border-l-0 lg:opacity-0 lg:pointer-events-none",
         // 手机上画布铺满一屏（从卡片进来就是全屏工作区）；收起时滑出
         !full && mode && "max-lg:fixed max-lg:inset-0 max-lg:z-50 max-lg:border-l-0",
         !full &&
@@ -238,63 +318,18 @@ export function TinaCanvasPanel({
         </div>
       )}
 
-      {/* 画布头：模式 tab 靠最右，选中的 tab 展开显示标题，其余只留图标 */}
       {!readerFocus && (
-        <div className="flex shrink-0 items-center justify-end gap-1.5 border-b border-line-soft bg-paper/80 px-2.5 py-2">
-          <div
-            className="ml-auto flex flex-wrap items-center justify-end gap-1"
-            role="tablist"
-            aria-label="画布模式"
-          >
-            {MODE_ORDER.map((item) => {
-              const itemMeta = CANVAS_MODE_META[item]
-              const Icon = itemMeta.icon
-              const active = item === mode
-              return (
-                <button
-                  key={item}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => onModeChange(item)}
-                  title={itemMeta.title}
-                  className={cn(
-                    "inline-flex h-8 shrink-0 items-center justify-center rounded-full transition-all duration-200",
-                    active
-                      ? "gap-1.5 bg-sea px-3 text-paper shadow-sm"
-                      : "w-8 text-ink-tertiary hover:bg-surface-soft hover:text-ink",
-                  )}
-                >
-                  <Icon className="h-3.5 w-3.5" strokeWidth={2} />
-                  {active ? <span className="text-[11px] font-medium">{itemMeta.title}</span> : null}
-                </button>
-              )
-            })}
-          </div>
-          <button
-            type="button"
-            onClick={() => onFullChange(!full)}
-            title={full ? "还原画布" : "放大到整页"}
-            aria-label={full ? "还原画布" : "放大到整页"}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
-          >
-            {full ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => onModeChange(null)}
-            title="收起画布"
-            aria-label="收起画布"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-ink-tertiary transition-colors hover:bg-surface-soft hover:text-ink-primary"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <>
+          {canvasHeaderSlot && !full
+            ? createPortal(renderCanvasHeader(true), canvasHeaderSlot)
+            : null}
+          {(!canvasHeaderSlot || full) ? renderCanvasHeader(false) : null}
+        </>
       )}
       {/* 画布主体：只挂载当前 mode，切换重放淡入 */}
       <div data-canvas-body className={`scroll-thin min-h-0 flex-1 ${mode === "quiz" ? "overflow-hidden" : "overflow-y-auto"} ${readerFocus ? "p-0" : "p-3 sm:p-4"}`}>
         <div className={cn("mx-auto w-full max-w-[1000px]", mode === "quiz" && "h-full")}>
-          {docsAreDemo && (
+          {docsAreDemo && mode !== "learn" && (
             <div className="mb-2.5 rounded-lg border border-line-soft bg-paper-2/70 px-3 py-1.5 text-[11px] text-ink-tertiary">
               画布里先用演示资料；上传自己的资料后会自动换成你的书。
             </div>
@@ -302,7 +337,7 @@ export function TinaCanvasPanel({
           {docsLoading && docs.length === 0 && mode !== "more" ? (
             <CanvasSkeleton />
           ) : (
-            <div key={mode} className="animate-page-in">
+            <div key={mode} className={cn("animate-page-in", mode === "quiz" && "h-full min-h-0")}>
               {renderCanvas()}
             </div>
           )}
@@ -317,7 +352,6 @@ export function TinaCanvasPanel({
     </aside>
   )
 }
-
 
 
 

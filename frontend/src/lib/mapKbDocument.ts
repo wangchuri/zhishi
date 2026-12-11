@@ -26,6 +26,8 @@ export function mapKbDocument(d: Record<string, unknown>, zone?: string): Knowle
     name: String(d.name || d.file_name || d.id),
     type: mapFileType(d),
     tags: (d.tags as string[]) || [],
+    material_kind: d.material_kind ? String(d.material_kind) : null,
+    material_kind_title: d.material_kind_title ? String(d.material_kind_title) : null,
     status: mapStatus(d),
     segment_status: String(d.segment_status || "not_started"),
     question_gen_status: String(d.question_gen_status || "not_started"),

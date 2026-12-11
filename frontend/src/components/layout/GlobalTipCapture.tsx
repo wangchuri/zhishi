@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useLocation } from "react-router-dom"
-import { StickyNote } from "lucide-react"
+import { BookPlus, StickyNote } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { documentImageUrl, kbApi, notesApi } from "@/lib/api"
+import { lookupDict } from "@/lib/englishDict"
+import { addWordToDeck } from "@/lib/englishWordbook"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
 
@@ -204,7 +206,7 @@ export function GlobalTipCapture() {
   const location = useLocation()
   const editorRef = useRef<HTMLDivElement>(null)
   const pendingHtmlRef = useRef("")
-  const [anchor, setAnchor] = useState<{ html: string; text: string; x: number; y: number } | null>(null)
+  const [anchor, setAnchor] = useState<{ html: string; text: string; x: number; y: number; word?: string } | null>(null)
   const [open, setOpen] = useState(false)
   const [title, setTitle] = useState("")
   const [draftHtml, setDraftHtml] = useState("")
@@ -452,21 +454,60 @@ export function GlobalTipCapture() {
     }
   }
 
+  const saveAnchorWord = async () => {
+    const word = anchor?.word?.trim()
+    if (!word) return
+    const entry = await lookupDict(word)
+    const meanings = (entry.meanings || []).filter(Boolean)
+    if (meanings.length === 0) {
+      toast.error("没有查到释义，暂不能加入词表")
+      return
+    }
+    const result = await addWordToDeck({
+      word,
+      phonetic: entry.phonetic,
+      meanings,
+    })
+    if (!result.ok) {
+      toast.error(result.error || "加入词表失败")
+      return
+    }
+    toast.success(`已加入「${result.deckTitle || "我的词表"}」`)
+    setAnchor(null)
+    window.getSelection()?.removeAllRanges()
+  }
+
   return (
     <>
       {anchor && !open && (
-        <button
-          type="button"
-          data-tip-fab
-          onPointerDown={(e) => e.preventDefault()}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => openEditor(anchor.html, anchor.text)}
-          className="fixed z-[70] inline-flex items-center gap-1.5 min-h-11 min-w-11 h-11 px-4 rounded-full bg-ink text-paper text-caption font-medium shadow-[0_8px_24px_rgba(20,33,43,0.18)] hover:bg-sea transition-colors touch-manipulation"
+        <div
+          className="fixed z-[70] flex items-center gap-1.5"
           style={{ left: anchor.x, top: anchor.y, transform: "translateX(-50%)" }}
         >
-          <StickyNote className="w-3.5 h-3.5" strokeWidth={2} />
-          tip
-        </button>
+          <button
+            type="button"
+            data-tip-fab
+            onPointerDown={(e) => e.preventDefault()}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => openEditor(anchor.html, anchor.text)}
+            className="inline-flex min-h-11 min-w-11 touch-manipulation items-center gap-1.5 rounded-full bg-action px-4 text-caption font-medium text-action-foreground shadow-float transition-all duration-150 can-hover:hover:bg-action-hover active:scale-95"
+          >
+            <StickyNote className="w-3.5 h-3.5" strokeWidth={2} />
+            tip
+          </button>
+          {anchor.word ? (
+            <button
+              type="button"
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void saveAnchorWord()}
+              className="inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-full border border-sea/30 bg-paper px-3 text-caption font-medium text-sea shadow-float transition-all duration-150 can-hover:hover:bg-sea-subtle active:scale-95"
+            >
+              <BookPlus className="w-3.5 h-3.5" strokeWidth={2} />
+              词表
+            </button>
+          ) : null}
+        </div>
       )}
 
       <Dialog
@@ -494,7 +535,7 @@ export function GlobalTipCapture() {
           </div>
 
           <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[minmax(0,1.4fr)_minmax(17rem,20rem)]">
-            <div className="flex min-h-0 flex-col border-b border-line bg-paper-deep md:border-b-0 md:border-r">
+            <div className="flex min-h-0 flex-col border-b border-line-light bg-paper-2 md:border-b-0 md:border-r">
               <p className="shrink-0 px-5 pt-3 text-[11px] font-medium tracking-wide text-ink-soft">摘录</p>
               {open ? (
                 <TipExcerptEditor
@@ -509,7 +550,7 @@ export function GlobalTipCapture() {
               ) : null}
             </div>
 
-            <div className="flex min-h-0 flex-col overflow-y-auto scroll-thin bg-paper px-5 py-4">
+            <div className="flex min-h-0 flex-col overflow-y-auto scroll-thin bg-surface px-5 py-4">
               <div className="space-y-3 flex-1">
                 <div>
                   <label className="mb-1 block text-caption text-ink-soft">标题</label>
@@ -518,7 +559,7 @@ export function GlobalTipCapture() {
                     value={title}
                     maxLength={40}
                     onChange={(e) => setTitle(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-line bg-paper px-3 text-body text-ink focus:border-sea focus:outline-none"
+                    className="h-10 w-full rounded-sm border border-line bg-surface px-3 text-body text-ink focus:border-sea-bright/60 focus:ring-2 focus:ring-sea-bright/15 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -526,7 +567,7 @@ export function GlobalTipCapture() {
                   <select
                     value={docId}
                     onChange={(e) => setDocId(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-line bg-paper px-3 text-body text-ink focus:border-sea focus:outline-none"
+                    className="h-10 w-full rounded-sm border border-line bg-surface px-3 text-body text-ink focus:border-sea-bright/60 focus:ring-2 focus:ring-sea-bright/15 focus:outline-none"
                   >
                     <option value="">不关联资料</option>
                     {docs.map((d) => (
@@ -557,8 +598,8 @@ export function GlobalTipCapture() {
                             className={cn(
                               "h-7 px-2.5 rounded-full border text-[11px] font-medium transition-colors",
                               on
-                                ? "bg-sea text-paper border-sea"
-                                : "bg-paper border-line text-ink-soft hover:border-sea/40 hover:text-sea",
+                                ? "bg-sea-subtle text-sea border-sea/35"
+                                : "bg-surface border-line text-ink-soft can-hover:hover:border-sea/40 can-hover:hover:text-sea",
                             )}
                           >
                             {tag}
@@ -579,7 +620,7 @@ export function GlobalTipCapture() {
                         }
                       }}
                       placeholder="输入新 tag，回车加上"
-                      className="h-10 flex-1 rounded-xl border border-line bg-paper px-3 text-body text-ink placeholder:text-ink-disabled focus:border-sea focus:outline-none"
+                      className="h-10 flex-1 rounded-sm border border-line bg-surface px-3 text-body text-ink placeholder:text-ink-disabled focus:border-sea-bright/60 focus:ring-2 focus:ring-sea-bright/15 focus:outline-none"
                     />
                     <Button type="button" variant="outline" onClick={addDraftTag} disabled={!tagDraft.trim()}>
                       加上
@@ -587,7 +628,7 @@ export function GlobalTipCapture() {
                   </div>
                 </div>
               </div>
-              <div className="mt-4 flex shrink-0 justify-end gap-2 border-t border-line pt-4">
+              <div className="mt-4 flex shrink-0 justify-end gap-2 border-t border-line-light pt-4">
                 <Button variant="secondary" onClick={() => setOpen(false)}>
                   取消
                 </Button>

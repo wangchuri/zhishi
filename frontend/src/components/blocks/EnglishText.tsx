@@ -1,9 +1,11 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
-import { Loader2, Pause, Volume2 } from "lucide-react"
+import { BookPlus, Loader2, Pause, Volume2 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { getLookupDelayMs } from "@/lib/readingPrefs"
 import { speakText, stopSpeaking } from "@/lib/speech"
 import { lookupDict, peekDict, type EnglishDictEntry } from "@/lib/englishDict"
+import { addWordToDeck } from "@/lib/englishWordbook"
 import { useEnglishDictAvailable } from "@/lib/dictAvailability"
 
 /**
@@ -79,6 +81,9 @@ export const EnglishText = memo(function EnglishText({
   const [loading, setLoading] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [speakFailed, setSpeakFailed] = useState(false)
+  const [addingWord, setAddingWord] = useState(false)
+  const [wordSaved, setWordSaved] = useState(false)
+  const [saveError, setSaveError] = useState("")
   const timer = useRef<number | null>(null)
   const closeTimer = useRef<number | null>(null)
   const rootRef = useRef<HTMLSpanElement | null>(null)
@@ -116,6 +121,8 @@ export const EnglishText = memo(function EnglishText({
     (word: string, target: HTMLElement) => {
       const rect = target.getBoundingClientRect()
       setTipPos(null)
+      setWordSaved(false)
+      setSaveError("")
       setHover({
         word,
         anchor: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -198,7 +205,7 @@ export const EnglishText = memo(function EnglishText({
       cancelClose()
       if (timer.current !== null) window.clearTimeout(timer.current)
       // 手一划而过不查词：停在这个词上 120ms 才发请求
-      timer.current = window.setTimeout(() => open(word, target), 120)
+      timer.current = window.setTimeout(() => open(word, target), getLookupDelayMs())
     },
     [cancelClose, hover?.word, open],
   )
@@ -254,13 +261,30 @@ export const EnglishText = memo(function EnglishText({
     setPlaying(false)
   }, [dictAvailable])
 
-  // 词典不可用：退化成纯文本，不挂 hover/点击
+  const showEntry = entry && hover && entry.word === hover.word ? entry : null
+  const meanings = showEntry?.meanings ?? []
+
+  const addToWordbook = useCallback(async () => {
+    if (!showEntry || !meanings.length || addingWord) return
+    setAddingWord(true)
+    setSaveError("")
+    const res = await addWordToDeck({
+      word: showEntry.word,
+      phonetic: showEntry.phonetic,
+      meanings,
+    })
+    setAddingWord(false)
+    if (!res.ok) {
+      setSaveError(res.error || "保存失败")
+      return
+    }
+    setWordSaved(true)
+  }, [addingWord, meanings, showEntry])
+
+  // 字典不可用：退化成纯文本；必须在所有 Hook 之后返回，避免 Hook 顺序变化。
   if (!dictAvailable) {
     return <span className={className}>{text}</span>
   }
-
-  const showEntry = entry && hover && entry.word === hover.word ? entry : null
-  const meanings = showEntry?.meanings ?? []
 
   const tooltip =
     hover && typeof document !== "undefined"
@@ -310,6 +334,27 @@ export const EnglishText = memo(function EnglishText({
                   ? "查询中…"
                   : "没查到释义（可以点一下听发音）"}
             </span>
+            {meanings.length > 0 ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void addToWordbook()
+                }}
+                disabled={addingWord || wordSaved}
+                className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-line-light px-2 py-1 text-[11px] text-ink-soft transition-colors hover:border-sea/40 hover:text-sea disabled:opacity-70"
+              >
+                {addingWord ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <BookPlus className="h-3 w-3" />
+                )}
+                {wordSaved ? "已加入词表" : addingWord ? "保存中…" : "加入词表"}
+              </button>
+            ) : null}
+            {saveError ? (
+              <span className="mt-0.5 block text-caption text-danger">{saveError}</span>
+            ) : null}
             {speakFailed ? (
               <span className="mt-0.5 block text-caption text-ink-tertiary">
                 当前设备不支持发音

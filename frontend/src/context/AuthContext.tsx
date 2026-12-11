@@ -4,6 +4,7 @@ import {
   useState,
   useCallback,
   useEffect,
+  useRef,
   type ReactNode,
 } from "react"
 import {
@@ -24,6 +25,7 @@ interface User {
   nickname: string
   username?: string
   is_active: boolean
+  nicknameReady: boolean
 }
 
 interface ServerState {
@@ -56,6 +58,7 @@ interface AuthState {
   resetServer: () => void
   /** 设置本地昵称（有无名称时调用） */
   setNickname: (name: string) => void
+  nicknameReady: boolean
 }
 
 const AuthContext = createContext<AuthState | null>(null)
@@ -70,8 +73,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     message: "",
   })
   const [nickname, setNicknameState] = useState<string>(() => getStoredNickname())
+  const [nicknameReady, setNicknameReady] = useState(false)
   const [authPhase, setAuthPhase] = useState<AuthPhase>("unknown")
   const [username, setUsername] = useState<string | null>(null)
+  const previousUsernameRef = useRef<string | null>(null)
+
+  const loadProfile = useCallback(async () => {
+    try {
+      const profile = await profileApi.get()
+      // 切换账号时新账号可能没有昵称；不能继续沿用上一个账号的本地昵称。
+      const nextNickname = (profile?.nickname || "").trim()
+      setStoredNickname(nextNickname)
+      setNicknameState(nextNickname)
+      setNicknameReady(true)
+    } catch {
+      // 档案没拿到时不要继续展示上一个账号的本地昵称；宁可先显示“学习者”。
+      setStoredNickname("")
+      setNicknameState("")
+      setNicknameReady(true)
+    }
+  }, [])
 
   const refreshAuth = useCallback(async (): Promise<AuthPhase> => {
     // 登录态可能刚变（登录/登出/换账号），云端登录缓存作废，
@@ -83,13 +104,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     try {
       const s = await authApi.status()
-      setUsername(s.username ?? null)
+      const nextUsername = s.username ?? null
+      if (previousUsernameRef.current && nextUsername && previousUsernameRef.current !== nextUsername) {
+        // 账号变了，先清掉上一个账号的本地昵称，避免新账号显示旧名字。
+        setStoredNickname("")
+        setNicknameState("")
+      }
+      previousUsernameRef.current = nextUsername
+      setUsername(nextUsername)
+      if (s.nickname !== undefined && s.nickname !== null) {
+        const serverNickname = String(s.nickname).trim()
+        setStoredNickname(serverNickname)
+        setNicknameState(serverNickname)
+        setNicknameReady(true)
+      }
       const phase: AuthPhase = !s.configured
         ? "need_setup"
         : !s.authenticated
           ? "need_login"
           : "authed"
       setAuthPhase(phase)
+      if (phase === "authed") await loadProfile()
       return phase
     } catch {
       setAuthPhase("unknown")
@@ -102,18 +137,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!isServerConfigured()) {
       return
     }
-    authApi
-      .status()
-      .then((s) => {
+    const bootstrap = async () => {
+      try {
+        let status = await authApi.status()
+        if (!status.authenticated) {
+          // 桌面端重启后 cookie 可能已过期，但账号凭据仍在：尝试设备级自动恢复
+          try {
+            const remote = await authApi.zhixuStatus()
+            if (remote.logged_in) {
+              await authApi.zhixuDeviceSession()
+              status = await authApi.status()
+            }
+          } catch {
+            /* 没有可恢复凭据：继续走登录页 */
+          }
+        }
         if (cancelled) return
-        setUsername(s.username ?? null)
-        if (!s.configured) setAuthPhase("need_setup")
-        else if (!s.authenticated) setAuthPhase("need_login")
-        else setAuthPhase("authed")
-      })
-      .catch(() => {
+        setUsername(status.username ?? null)
+        if (!status.configured) setAuthPhase("need_setup")
+        else if (!status.authenticated) setAuthPhase("need_login")
+        else {
+          setAuthPhase("authed")
+          void loadProfile()
+        }
+      } catch {
         if (!cancelled) setAuthPhase("unknown")
-      })
+      }
+    }
+    void bootstrap()
     return () => {
       cancelled = true
     }
@@ -138,20 +189,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (result.ok) {
       const phase = await refreshAuth()
       // 只在已登录时拉档案，避免未登录时调受保护接口触发 401
-      if (phase === "authed") {
-        try {
-          const profile = await profileApi.get()
-          if (profile?.nickname) {
-            setStoredNickname(profile.nickname)
-            setNicknameState(profile.nickname)
-          }
-        } catch {
-          /* 档案接口未就绪时仍用本地昵称 */
-        }
-      }
+      if (phase === "authed") await loadProfile()
     }
     return result.ok
-  }, [refreshAuth])
+  }, [refreshAuth, loadProfile])
 
   const setupAccount = useCallback(
     async (name: string, password: string) => {
@@ -165,6 +206,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (name: string, password: string) => {
       await authApi.login(name, password)
       await refreshAuth()
+      await loadProfile()
     },
     [refreshAuth],
   )
@@ -175,6 +217,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* 忽略：本地照样清状态 */
     }
+    invalidateZhixuLoginCache()
+    setStoredNickname("")
+    setNicknameState("")
     setUsername(null)
     setAuthPhase("need_login")
   }, [])
@@ -199,6 +244,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     nickname: nickname || "学习者",
     username: username || "local",
     is_active: true,
+    nicknameReady,
   }
 
   return (
@@ -216,6 +262,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         logout,
         resetServer,
         setNickname,
+        nicknameReady,
       }}
     >
       {children}

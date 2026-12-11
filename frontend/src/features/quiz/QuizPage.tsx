@@ -2,17 +2,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useSearchParams } from "react-router-dom"
 import {
   AlertCircle,
+  BookOpen,
   Brain,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
   HelpCircle,
   Loader2,
   Play,
   Search,
   SkipForward,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react"
@@ -104,7 +107,7 @@ function QuestionStatusBadge({
 }
 
 export function QuizPage() {
-  // 被 Tina 工作台 iframe 内嵌时：左侧已经有 Tina，旧页面的「辅导」面板是重复入口
+  // 嵌在 Tina 画布 iframe 里时，左侧已有 Tina，不再渲染旧辅导面板/手机辅导 tab
   const embedded = typeof window !== "undefined" && window.self !== window.top
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -150,6 +153,8 @@ export function QuizPage() {
     correct: number
     wrong: number
     unknown: number
+    partial: number
+    unanswered: number
     totalTime?: number
   } | null>(null)
   const [questionListData, setQuestionListData] = useState<QuestionListResult | null>(null)
@@ -371,7 +376,6 @@ export function QuizPage() {
     window.parent.postMessage({ type: "zhishi:quiz-context", context }, window.location.origin)
   }, [currentIndex, currentQuestion, embedded, session])
 
-
   useEffect(() => {
     if (phase !== "quiz" || !currentQuestion || lastResult) {
       return
@@ -524,6 +528,8 @@ export function QuizPage() {
         correct: Number(res.correct_count) || 0,
         wrong: Number(res.wrong_count) || 0,
         unknown: Number(res.unknown_count) || 0,
+        partial: Number(res.partial_count) || 0,
+        unanswered: Number(res.unanswered_count) || 0,
         totalTime: Number(res.total_time_spent_seconds) || 0,
       })
       const items = (res.items || []) as QuizReviewItem[]
@@ -868,7 +874,7 @@ export function QuizPage() {
 
                 <div className="flex flex-col min-h-0">
                   {!selectedDocument ? (
-                    <div className="bg-surface border border-line-soft rounded-lg shadow-xs flex-1 flex items-center justify-center p-8">
+                    <div className="bg-surface border border-line-light rounded-2xl shadow-card flex-1 flex items-center justify-center p-8">
                       <EmptyState
                         icon={FileText}
                         title="选择一份文档"
@@ -877,7 +883,7 @@ export function QuizPage() {
                       />
                     </div>
                   ) : (
-                    <div className="bg-surface border border-line-soft rounded-lg shadow-xs flex flex-col flex-1 min-h-0 overflow-hidden">
+                    <div className="bg-surface border border-line-light rounded-2xl shadow-card flex flex-col flex-1 min-h-0 overflow-hidden">
                       <div className="px-5 py-4 border-b border-line-soft shrink-0">
                         <div className="text-body font-medium text-ink-primary truncate mb-2">
                           {selectedDocument.name}
@@ -916,7 +922,6 @@ export function QuizPage() {
                                     ? "生活区不支持练习"
                                     : undefined
                               }
-                              style={{ color: '#FFFFFF' }}
                             >
                               {starting ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1024,15 +1029,17 @@ export function QuizPage() {
         >
           {/* 手机：题目 / 辅导 二选一，避免「题目 + 420px 辅导」上下堆叠 */}
           {!embedded && (session.mode || "instant") !== "deferred" && (
-            <div className="lg:hidden flex items-center gap-1 rounded-full border border-line bg-paper p-0.5 shrink-0">
+            <div role="tablist" className="lg:hidden flex items-center gap-1 rounded-full border border-line-light bg-paper-2 p-1 shrink-0">
               {([["question", "题目"], ["tutor", "辅导"]] as const).map(([key, label]) => (
                 <button
                   key={key}
                   type="button"
+                  role="tab"
+                  aria-selected={mobilePane === key}
                   onClick={() => setMobilePane(key)}
                   className={cn(
-                    "flex-1 h-8 rounded-full text-small font-medium transition-colors",
-                    mobilePane === key ? "bg-sea text-paper" : "text-ink-soft",
+                    "flex-1 h-8 rounded-full text-caption font-medium transition-fine focus-ring",
+                    mobilePane === key ? "bg-black/[0.06] dark:bg-white/[0.08] text-ink shadow-none" : "text-ink-soft",
                   )}
                 >
                   {label}
@@ -1042,15 +1049,27 @@ export function QuizPage() {
           )}
           <div
             className={cn(
-              "bg-surface border border-line-soft rounded-lg shadow-xs flex-col min-h-0 overflow-hidden",
-              embedded && "flex-1",
+              "bg-surface border border-line-light rounded-2xl shadow-card flex-col min-h-0 overflow-hidden",              embedded && "flex-1",
               mobilePane === "question" ? "flex" : "hidden lg:flex",
             )}
           >
-            {/* 题目状态头 */}
-            <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-line-soft shrink-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <Badge variant="neutral">
+            {/* 顶部答题细进度条 */}
+            <div className="h-[3px] w-full bg-paper-2 shrink-0 overflow-hidden">
+              <div
+                className="h-full bg-sea-bright transition-all duration-300 ease-ease-out-expo"
+                style={{
+                  width: `${
+                    session.total_questions > 0
+                      ? Math.min(100, Math.round(((currentIndex + 1) / session.total_questions) * 100))
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+            {/* 题目状态头（手机端上下两行防徽章竖向堆叠） */}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between px-4 sm:px-5 py-3 border-b border-line-light shrink-0">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Badge variant="neutral" className="tabular-nums">
                   第 {currentIndex + 1} / {session.total_questions} 题
                 </Badge>
                 <Badge variant="primary" size="sm">
@@ -1063,16 +1082,19 @@ export function QuizPage() {
                   </Badge>
                 ) : null}
                 {currentQuestion.source_type === "textbook" ? (
-                  <Badge variant="success" size="sm">
-                    📖 课本原题
+                  <Badge variant="success" size="sm" className="gap-1">
+                    <BookOpen className="w-3 h-3" strokeWidth={2} />
+                    课本原题
                   </Badge>
                 ) : (
-                  <Badge variant="warning" size="sm">
-                    🤖 AI 出题
+                  <Badge variant="warning" size="sm" className="gap-1">
+                    <Sparkles className="w-3 h-3" strokeWidth={2} />
+                    AI 出题
                   </Badge>
                 )}
-                <Badge variant="neutral" size="sm" title="本题用时">
-                  ⏱ {formatDuration(elapsedSeconds)}
+                <Badge variant="neutral" size="sm" title="本题用时" className="gap-1 tabular-nums">
+                  <Clock className="w-3 h-3" strokeWidth={2} />
+                  {formatDuration(elapsedSeconds)}
                 </Badge>
                 {(session.mode || "instant") === "deferred" ? (
                   <Badge variant="neutral" size="sm" title="答完最后一题才统一判题">
@@ -1080,18 +1102,19 @@ export function QuizPage() {
                   </Badge>
                 ) : null}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 min-w-0">
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={handlePrev}
                   disabled={currentIndex <= 0}
                   title="回到上一题"
+                  className="-ml-2 sm:ml-0"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" strokeWidth={2} />
                   上一题
                 </Button>
-                <span className="text-small text-ink-tertiary truncate max-w-[16rem]">
+                <span className="text-small text-ink-tertiary truncate max-w-[14rem] sm:max-w-[16rem]">
                   {selectedDocument?.name || session.title}
                 </span>
               </div>
@@ -1271,7 +1294,7 @@ export function QuizPage() {
         </div>
       )}
       {phase === "quiz" && reviewItems.length > 0 && (
-        <div className="mt-4 bg-surface border border-line-soft rounded-lg">
+        <div className="mt-4 bg-surface border border-line-light rounded-2xl shadow-card">
           <button
             type="button"
             onClick={() => setReviewOpen((v) => !v)}
@@ -1301,14 +1324,16 @@ export function QuizPage() {
 
       {phase === "done" && session && (
         <div className="space-y-6">
-          <div className="bg-surface border border-line-soft rounded-lg p-6 text-center">
+          <div className="bg-surface border border-line-light rounded-2xl shadow-card p-6 text-center">
             <CheckCircle2 className="w-12 h-12 text-success mx-auto mb-3" strokeWidth={1.5} />
             <div className="text-card-title font-semibold text-ink-primary mb-2">本轮练习完成</div>
             {resultsSummary && (
               <div className="flex items-center justify-center gap-6 text-body text-ink-secondary flex-wrap">
                 <span>正确 {resultsSummary.correct}</span>
+                {resultsSummary.partial > 0 && <span>部分正确 {resultsSummary.partial}</span>}
                 <span>错误 {resultsSummary.wrong}</span>
                 <span>我不会 {resultsSummary.unknown}</span>
+                {resultsSummary.unanswered > 0 && <span>未作答 {resultsSummary.unanswered}</span>}
                 {resultsSummary.totalTime != null && resultsSummary.totalTime > 0 && (
                   <span>本次用时 {formatDuration(resultsSummary.totalTime)}</span>
                 )}
@@ -1323,7 +1348,7 @@ export function QuizPage() {
           </div>
 
           {reviewItems.length > 0 && (
-            <div className="bg-surface border border-line-soft rounded-lg p-5">
+            <div className="bg-surface border border-line-light rounded-2xl shadow-card p-5">
               <div className="text-card-title font-semibold text-ink-primary mb-4">错题汇总</div>
               <QuizReviewPanel items={reviewItems} />
             </div>

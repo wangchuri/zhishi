@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react"
-import { FileText, RotateCw, Trash2 } from "lucide-react"
+import { Cloud, CloudOff, FileText, RotateCw, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { getThumbnailUrl } from "@/lib/api"
 import { cn } from "@/lib/utils"
@@ -19,13 +19,36 @@ type QuizBookCardProps = {
   onClick?: () => void
   onDelete?: (e: React.MouseEvent) => void
   onReparse?: (e: React.MouseEvent) => void
+  cloudState?: "local" | "cloud_only" | "synced" | "paused"
 }
 
-function genStatusBadge(doc: KnowledgeDoc, hasQuestions?: boolean) {
+function genStatusBadge(doc: KnowledgeDoc, hasQuestions?: boolean, processing?: boolean) {
+  if (processing) {
+    return (
+      <Badge variant="warning" size="sm" className="gap-1">
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+        {doc.ocr_total_pages && doc.ocr_total_pages > 0
+          ? `入库中 ${doc.ocr_current_page ?? 0}/${doc.ocr_total_pages}`
+          : "入库中"}
+      </Badge>
+    )
+  }
+  if (doc.status === "failed") {
+    return <Badge variant="danger" size="sm">解析失败</Badge>
+  }
+  if (doc.material_kind) {
+    return <Badge variant="info" size="sm">{doc.material_kind_title || doc.material_kind}</Badge>
+  }
+  if (doc.material_kind_status === "pending") {
+    return <Badge variant="warning" size="sm">识别待补</Badge>
+  }
   if (doc.question_gen_status === "processing") {
     return <Badge variant="warning" size="sm">出题中</Badge>
   }
-  if (hasQuestions) {
+  // 有题目：附近已有统计（资料页/分组页会传 stats），或出题任务已成功完成。
+  // 学习画布不传 stats，只看 question_gen_status 的话会落到「未出题」——
+  // 实际题库里有题、资料页也写「可刷题」，两处自相矛盾（BUG-13）。
+  if (hasQuestions || doc.question_gen_status === "completed") {
     return <Badge variant="success" size="sm">可刷题</Badge>
   }
   if (doc.question_gen_status === "failed") {
@@ -79,19 +102,25 @@ function CardAction({
   )
 }
 
-export function QuizBookCard({ doc, stats, onClick, onDelete, onReparse }: QuizBookCardProps) {
+export function QuizBookCard({ doc, stats, onClick, onDelete, onReparse, cloudState }: QuizBookCardProps) {
   const [imgError, setImgError] = useState(false)
 
   const coverUrl = getThumbnailUrl(doc.id)
+  const processing = doc.status === "processing" || doc.ocr_status === "processing"
   const progress = stats && stats.total > 0 ? Math.round((stats.answered / stats.total) * 100) : 0
 
   return (
     <button
       type="button"
-      onClick={onClick}
-      className="group relative flex flex-col rounded-xl border border-line-soft bg-surface shadow-xs overflow-hidden
-                 transition-all duration-200 hover:shadow-md hover:border-primary/30 hover:-translate-y-0.5
-                 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 text-left w-full"
+      onClick={processing ? undefined : onClick}
+      disabled={processing}
+      className={cn(
+        "group relative flex flex-col rounded-xl border border-line-soft bg-surface shadow-xs overflow-hidden text-left w-full",
+        "transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/50",
+        processing
+          ? "cursor-wait opacity-70 saturate-50"
+          : "hover:shadow-md hover:border-primary/30 hover:-translate-y-0.5",
+      )}
     >
       {/* 封面图 */}
       <div className="relative aspect-[3/4] bg-gradient-to-br from-primary/10 to-surface-soft overflow-hidden">
@@ -173,12 +202,20 @@ export function QuizBookCard({ doc, stats, onClick, onDelete, onReparse }: QuizB
 
       {/* 底部信息 */}
       <div className="p-3 space-y-1.5">
-        <div className="text-small font-medium text-ink-primary line-clamp-1 leading-tight">
-          {doc.name}
+        <div className="flex items-center gap-1.5 text-small font-medium text-ink-primary leading-tight">
+          <span className="line-clamp-1 min-w-0">{doc.name}</span>
+          {cloudState === "synced" ? <Cloud className="h-3.5 w-3.5 shrink-0 text-sea" aria-label="已上云且本机有" /> : null}
+          {cloudState === "cloud_only" ? <Cloud className="h-3.5 w-3.5 shrink-0 text-ink-disabled" aria-label="仅云端，点击资料下载" /> : null}
+          {cloudState === "paused" ? <CloudOff className="h-3.5 w-3.5 shrink-0 text-ink-tertiary" aria-label="云端副本保留，已暂停同步" /> : null}
         </div>
+        {!doc.material_kind && doc.material_kind_status === "pending" ? (
+          <p className="text-caption leading-4 text-warning">
+            {doc.material_kind_error || "网络不好，已进入待补队列，稍后自动重试"}
+          </p>
+        ) : null}
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-2 flex-wrap min-w-0 flex-1">
-            {genStatusBadge(doc, (stats?.total ?? 0) > 0)}
+            {genStatusBadge(doc, (stats?.total ?? 0) > 0, processing)}
             {stats && stats.wrong > 0 && (
               <span className="text-caption text-danger">{stats.wrong} 错</span>
             )}

@@ -3,6 +3,7 @@ import * as pdfjsLib from "pdfjs-dist"
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url"
 import "pdfjs-dist/web/pdf_viewer.css"
 import { getApiBase } from "@/lib/api"
+import { PdfWordHover } from "./PdfWordHover"
 import { cn } from "@/lib/utils"
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
@@ -33,6 +34,14 @@ type Props = {
 const PAGE_GAP = 16
 
 /**
+ * 单页 canvas 的像素上限（宽 × 高 × dpr²）。
+ *
+ * iOS Safari 对单张 canvas 有 ~16.7M 像素的硬限制，超了不报错、直接画不出来；
+ * 放大到 200% 时正好踩线，所以留 16M 余量并自动降到 1x。
+ */
+const MAX_CANVAS_PIXELS = 16_000_000
+
+/**
  * PDF 原件阅读器（pdf.js）。
  *
  * 为什么不用 `<iframe src=".../file">`：浏览器内置阅读器是**独立文档**，
@@ -55,6 +64,8 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
   const [zoom, setZoom] = useState(zoomProp ?? 1)
   /** zoom 变化时用它重挂页列表（否则已画的 canvas 不会按新尺寸重画） */
   const [zoomEpoch, setZoomEpoch] = useState(0)
+  /** 上一次生效的缩放：外部 props 与内置按钮共用，避免重复抬 epoch */
+  const zoomRef = useRef(zoomProp ?? 1)
   const renderedRef = useRef<Set<number>>(new Set())
   const renderingRef = useRef<Set<number>>(new Set())
 
@@ -124,9 +135,17 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
   }, [docId, fileUrl])
 
   // 2) 懒渲染 + 记录当前页
+  //
+  // 依赖必须带 zoomEpoch：缩放时页列表按 `key={zoomEpoch}` 重挂成**全新节点**，
+  // 只盯着 pageCount 的话 observer 还在观察已经被移除的旧节点，新节点没人观察 →
+  // 一页都不画，整页白屏（BUG-09，实测 175% 时 5 页里 4 页是 300×150 的空画布）。
+  // 顺带在这里清渲染标记：新节点就是新的 canvas，旧的「已渲染」记录必须作废。
   useEffect(() => {
     const root = containerRef.current
     if (!root || !pageCount) return
+
+    renderedRef.current.clear()
+    renderingRef.current.clear()
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -148,7 +167,7 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
     return () => observer.disconnect()
     // renderPage 用 ref 里的 pdf，不随渲染变化
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pageCount])
+  }, [pageCount, zoomEpoch])
 
   useEffect(() => {
     onPageChange?.(currentPage)
@@ -179,7 +198,10 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
       const textLayerDiv = placeholder.querySelector<HTMLElement>("[data-pdf-text-layer]")
       if (!canvas || !textLayerDiv) return
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      // 放大到 200% 时一页 canvas 可以到 1600×4200 CSS 像素，再乘 dpr=2 就是 54MB 位图，
+      // Safari / 低内存 WebView 会直接放弃绘制（表现为整页空白）。超过像素上限就退回 1x。
+      let dpr = Math.min(window.devicePixelRatio || 1, 2)
+      if (viewport.width * viewport.height * dpr * dpr > MAX_CANVAS_PIXELS) dpr = 1
       canvas.width = Math.floor(viewport.width * dpr)
       canvas.height = Math.floor(viewport.height * dpr)
       canvas.style.width = `${Math.floor(viewport.width)}px`
@@ -194,6 +216,10 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
       textLayerDiv.innerHTML = ""
       textLayerDiv.style.width = `${Math.floor(viewport.width)}px`
       textLayerDiv.style.height = `${Math.floor(viewport.height)}px`
+      // pdf.js TextLayer 的 span font-size 是 calc(var(--scale-factor) * Npx)；
+      // 不设置这个变量时浏览器按默认字号画文字层，文字会比 canvas 大很多，
+      // 选中时就会看到一大团错位文字。
+      textLayerDiv.style.setProperty("--scale-factor", String(viewport.scale))
       const textContent = await page.getTextContent()
       const textLayer = new pdfjsLib.TextLayer({
         textContentSource: textContent,
@@ -219,31 +245,59 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
     el?.scrollIntoView({ block: "start", behavior: "smooth" })
   }
 
-  // 外部工具条控制缩放
+  // 外部工具条控制缩放。
+  // 必须和内置按钮走同一条路（setZoom + 抬 zoomEpoch）：
+  // 原来只 setZoom，页列表不重挂，已画的 canvas 停留在旧位图上（BUG-09 的另一半）。
   useEffect(() => {
     if (zoomProp == null) return
     const clamped = Math.min(2, Math.max(0.5, Math.round(zoomProp * 100) / 100))
+    if (clamped === zoomRef.current) return
+    zoomRef.current = clamped
     setZoom(clamped)
+    setZoomEpoch((n) => n + 1)
   }, [zoomProp])
 
-  // 3) zoom 变了：清渲染标记、重挂列表、滚回当前页
+  // 3) zoom 变了：重挂列表后滚回当前页（渲染标记与重新 observe 在懒渲染那段里做）
   useEffect(() => {
     if (zoomEpoch === 0) return
-    renderedRef.current.clear()
-    renderingRef.current.clear()
     window.setTimeout(() => {
       containerRef.current
         ?.querySelector<HTMLElement>(`[data-page-placeholder="${currentPage}"]`)
         ?.scrollIntoView({ block: "start" })
     }, 120)
-    // 只在缩放变化时跑
+    // 缩放变化或画布宽度变化时回到当前页
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [zoom])
+  }, [zoom, zoomEpoch])
 
   /** 改缩放：换档后重挂页列表（canvas 必须按新尺寸重画） */
+  // 画布拖宽/拖窄时重新渲染，避免 canvas 被 CSS 拉伸变糊或旁边留白
+  useEffect(() => {
+    const root = containerRef.current
+    if (!root || !pageCount) return
+    let width = root.clientWidth
+    let timer: number | undefined
+    const observer = new ResizeObserver(() => {
+      const next = root.clientWidth
+      if (Math.abs(next - width) < 8) return
+      width = next
+      if (timer) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        renderedRef.current.clear()
+        renderingRef.current.clear()
+        setZoomEpoch((n) => n + 1)
+      }, 140)
+    })
+    observer.observe(root)
+    return () => {
+      if (timer) window.clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [pageCount])
+
   const changeZoom = (next: number) => {
     const clamped = Math.min(2, Math.max(0.5, Math.round(next * 100) / 100))
     if (clamped === zoom) return
+    zoomRef.current = clamped
     setZoom(clamped)
     setZoomEpoch((n) => n + 1)
   }
@@ -282,7 +336,8 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
   const placeholderHeight = Math.max(400, pageHeight)
 
   return (
-    <div className={cn("relative", className)} data-tip-doc={docId || undefined}>
+    <PdfWordHover>
+      <div className={cn("relative", className)} data-tip-doc={docId || undefined}>
       {/* 顶部工具条：页码 + 跳转（外部已有时不重复渲染） */}
       {!hideToolbar && (
       <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-line-light bg-paper/95 px-3 py-1.5 backdrop-blur">
@@ -351,9 +406,10 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
           <div
             key={pageNo}
             data-page-placeholder={pageNo}
-            className="relative bg-white shadow-[0_1px_3px_rgba(0,0,0,0.12)]"
+            className="relative overflow-hidden bg-white shadow-[0_1px_3px_rgba(0,0,0,0.12)]"
             style={{
-              width: `${Math.round(860 * zoom)}px`,
+              // 1 = 适应宽度：跟着画布宽度一起变；放大时按百分比横向溢出
+              width: `${Math.round(zoom * 100)}%`,
               maxWidth: zoom <= 1 ? "100%" : "none",
               flexShrink: 0,
               aspectRatio: `${pageSize.width} / ${pageSize.height}`,
@@ -365,7 +421,7 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
             <div
               data-pdf-text-layer
               data-page={pageNo}
-              className="textLayer absolute inset-0 select-text"
+              className="textLayer absolute inset-0 select-text overflow-hidden"
             />
             <div className="absolute bottom-1 right-2 text-caption text-ink-disabled">
               {pageNo}
@@ -373,7 +429,8 @@ export function PdfReader({ docId, fileUrl, className, initialPage, onPageChange
           </div>
         ))}
       </div>
-    </div>
+      </div>
+    </PdfWordHover>
   )
 }
 

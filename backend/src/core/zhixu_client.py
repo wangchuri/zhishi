@@ -165,6 +165,13 @@ class ZhixuClient:
 
     # ---- 认证相关 ----
 
+    @staticmethod
+    def _ascii_header(value: object) -> str:
+        """HTTP header 只能是 ASCII；中文计算机名/机型不能把登录打成 500。"""
+        text = str(value or "").strip()
+        safe = text.encode("ascii", "ignore").decode("ascii").strip()
+        return safe or "unknown"
+
     async def login(self, username: str, password: str) -> dict:
         """POST {base}/api/v1/auth/token（**form-data**，OAuth2 password）。
 
@@ -180,8 +187,8 @@ class ZhixuClient:
             from .device_info import os_version as _os_version
 
             headers = {
-                "X-Device-Id": _device_id(),
-                "X-Device-Platform": _current_platform(),
+                "X-Device-Id": self._ascii_header(_device_id()),
+                "X-Device-Platform": self._ascii_header(_current_platform()),
             }
             # 设备指纹（机型 / 系统 / 应用版本）：zhixu 记进 auth_sessions，
             # 用于设备管理和排查「哪台设备把我踢了」。
@@ -193,7 +200,7 @@ class ZhixuClient:
                 try:
                     value = getter()
                     if value:
-                        headers[key] = str(value)
+                        headers[key] = self._ascii_header(value)
                 except Exception:  # noqa: BLE001 - 单个字段失败不影响登录
                     pass
         except Exception:  # noqa: BLE001 - 取不到设备信息也不影响登录

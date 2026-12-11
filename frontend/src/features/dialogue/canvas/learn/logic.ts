@@ -23,6 +23,13 @@ export type LearnChapter = {
 }
 
 /** 画布大纲里的一「关」：来自学习计划，或降级时来自章节 keyPoints */
+export type LearnSubpoint = {
+  id: string
+  title: string
+  detail: string
+  questionIds: string[]
+}
+
 export type LearnLevel = {
   id: string
   index: number
@@ -31,6 +38,7 @@ export type LearnLevel = {
   tip?: string | null
   questionCount: number
   source: "plan" | "keypoints"
+  subpoints: LearnSubpoint[]
 }
 
 /** 后端 learning-path 的章节形状（宽松一点，容忍缺字段） */
@@ -120,14 +128,49 @@ export function levelsFromPlan(
       typeof rawLevel?.index === "number" && Number.isFinite(rawLevel.index)
         ? rawLevel.index
         : index
+    const levelQuestionIds = Array.isArray(rawLevel?.question_ids)
+      ? rawLevel.question_ids.filter((id): id is string => typeof id === "string" && id.length > 0)
+      : []
+    const rawSubpoints = Array.isArray(rawLevel?.subpoints) ? rawLevel!.subpoints : []
+    let subpoints: LearnSubpoint[] = rawSubpoints
+      .map((sp, spIndex) => ({
+        id: `${levelIndex}:${spIndex}`,
+        title: cleanString(sp?.title) || `要点 ${spIndex + 1}`,
+        detail: cleanString(sp?.detail),
+        questionIds: Array.isArray(sp?.question_ids)
+          ? sp.question_ids.filter((id): id is string => typeof id === "string" && id.length > 0)
+          : [],
+      }))
+      .filter((sp) => sp.title.length > 0)
+    if (subpoints.length === 0) {
+      const titles = points.length > 0 ? points : [cleanString(kp?.title) || "本关要点"]
+      subpoints = titles.map((title, spIndex) => ({
+        id: `${levelIndex}:${spIndex}`,
+        title,
+        detail: "",
+        questionIds: [] as string[],
+      }))
+      levelQuestionIds.forEach((qid, qIndex) => {
+        subpoints[qIndex % subpoints.length].questionIds.push(qid)
+      })
+    } else {
+      const assigned = new Set(subpoints.flatMap((sp) => sp.questionIds))
+      const loose = levelQuestionIds.filter((qid) => !assigned.has(qid))
+      if (loose.length > 0) {
+        const target = [...subpoints].reverse().find((sp) => sp.questionIds.length > 0) ?? subpoints[subpoints.length - 1]
+        target.questionIds.push(...loose)
+      }
+    }
+    const totalQuestions = subpoints.reduce((sum, sp) => sum + sp.questionIds.length, 0)
     return {
       id: `plan-${levelIndex}-${index}`,
       index: levelIndex,
       title: cleanString(kp?.title) || `第 ${index + 1} 关`,
       points,
       tip: typeof kp?.tip === "string" ? kp.tip : null,
-      questionCount,
+      questionCount: questionCount || totalQuestions,
       source: "plan" as const,
+      subpoints,
     }
   })
 }
@@ -150,6 +193,7 @@ export function levelsFromKeyPoints(
         tip: null,
         questionCount: 0,
         source: "keypoints",
+        subpoints: [],
       },
     ]
   }
@@ -161,6 +205,7 @@ export function levelsFromKeyPoints(
     tip: null,
     questionCount: 0,
     source: "keypoints" as const,
+    subpoints: [],
   }))
 }
 
@@ -184,7 +229,18 @@ export function chapterProgressKey(docId: string, chapterId: string): string {
 
 type ChapterProgressPayload = {
   passed: number[]
+  /** 已通过的小点：levelIndex:subpointIndex */
+  passedSubpoints: string[]
   updatedAt: string
+}
+
+function normalizePassedSubpoints(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const set = new Set<string>()
+  for (const item of value) {
+    if (typeof item === "string" && /^\d+:\d+$/.test(item)) set.add(item)
+  }
+  return [...set]
 }
 
 function normalizePassed(value: unknown): number[] {
@@ -208,14 +264,28 @@ export function readChapterProgress(docId: string, chapterId: string): number[] 
   }
 }
 
+/** 读本章已通过的小点（levelIndex:subpointIndex） */
+export function readSubpointProgress(docId: string, chapterId: string): string[] {
+  try {
+    const raw = localStorage.getItem(chapterProgressKey(docId, chapterId))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as { passedSubpoints?: unknown } | null
+    return normalizePassedSubpoints(parsed?.passedSubpoints)
+  } catch {
+    return []
+  }
+}
+
 /** 写本章已通过的关卡下标（写失败只影响本机续做，不影响本次学习） */
 export function writeChapterProgress(
   docId: string,
   chapterId: string,
   passed: number[],
+  passedSubpoints: string[] = [],
 ): ChapterProgressPayload {
   const payload: ChapterProgressPayload = {
     passed: normalizePassed(passed),
+    passedSubpoints: normalizePassedSubpoints(passedSubpoints),
     updatedAt: new Date().toISOString(),
   }
   try {
@@ -224,6 +294,25 @@ export function writeChapterProgress(
     /* localStorage 满/被禁用：忽略 */
   }
   return payload
+}
+
+/** 这本资料下有没有任意章节已经通过过关测试（本地进度）。 */
+export function hasDocProgress(docId: string): boolean {
+  try {
+    const prefix = `${CHAPTER_PROGRESS_PREFIX}${docId}:`
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i)
+      if (!key || !key.startsWith(prefix)) continue
+      const raw = localStorage.getItem(key)
+      if (!raw) continue
+      const parsed = JSON.parse(raw) as { passed?: unknown; passedSubpoints?: unknown } | null
+      if (normalizePassed(parsed?.passed).length > 0) return true
+      if (normalizePassedSubpoints(parsed?.passedSubpoints).length > 0) return true
+    }
+  } catch {
+    /* localStorage 不可用时当作没有进度 */
+  }
+  return false
 }
 
 // ─── 过关测试 ─────────────────────────────────────────────

@@ -45,6 +45,12 @@ export interface KnowledgeDoc {
   name: string
   type: "pdf" | "txt" | "md" | "docx" | "image" | "ocr"
   tags: string[]
+  /** 资料分类：exam_paper 等；空表示未识别 */
+  material_kind?: string | null
+  material_kind_title?: string | null
+  /** 资料类型识别状态：pending=网络失败，已进待补队列 */
+  material_kind_status?: string | null
+  material_kind_error?: string | null
   status: "indexed" | "processing" | "failed" | "pending" | "blocked"
   segment_status?: string
   question_gen_status?: string
@@ -563,6 +569,12 @@ export interface QuizResults {
   correct_count: number
   wrong_count: number
   unknown_count: number
+  /** 部分正确（AI 判题给出 partial）：视频/填空类答案常有 */
+  partial_count?: number
+  /** 已作答 = correct + wrong + unknown + partial */
+  answered_count?: number
+  /** 未作答 = total_questions - answered_count */
+  unanswered_count?: number
   items: QuizReviewItem[]
 }
 
@@ -705,8 +717,11 @@ export interface PlanTask {
 /** 学习报告 */
 export interface LearningReport {
   id: string
+  report_id?: string
   title: string
   content_md: string
+  content?: string | null
+  summary?: string | null
   collection_id?: string | null
   note_type?: string
   created_at?: string | null
@@ -1050,10 +1065,18 @@ export interface StudyPlanKnowledgePoint {
 }
 
 /** 一关 = 一个知识点 + 这一关要做的题（知识点 → 题目 交错编排） */
+export interface StudyPlanSubpoint {
+  title: string
+  detail?: string | null
+  question_ids?: string[]
+}
+
 export interface StudyPlanLevel {
   index: number
   knowledge_point: StudyPlanKnowledgePoint
   question_ids: string[]
+  /** 本关再拆细的小点；题目挂到具体小点 */
+  subpoints?: StudyPlanSubpoint[]
   /** 本关题数（后端补上的便捷字段） */
   question_count?: number
 }

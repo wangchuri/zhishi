@@ -69,7 +69,12 @@ class StorageService:
     # ---- 文档文件夹 ----
 
     def document_dir(self, doc_id: str) -> Path:
-        d = self.base / "documents" / doc_id
+        root = (self.base / "documents").resolve()
+        d = (root / str(doc_id)).resolve()
+        try:
+            d.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"非法文档路径: {doc_id!r}") from exc
         d.mkdir(parents=True, exist_ok=True)
         return d
 
@@ -180,7 +185,12 @@ class StorageService:
         return path
 
     def read_image(self, doc_id: str, file_name: str) -> bytes | None:
-        path = self.images_dir(doc_id) / file_name
+        base = self.images_dir(doc_id).resolve()
+        path = (base / file_name).resolve()
+        try:
+            path.relative_to(base)
+        except ValueError:
+            return None
         if path.is_file():
             return path.read_bytes()
         return None

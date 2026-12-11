@@ -70,8 +70,8 @@ export function TinaHistoryList({
         if (e.key === "Enter" || e.key === " ") onSelect(s)
       }}
       className={cn(
-        "w-full text-left px-3 py-2.5 rounded-[4px] flex items-center gap-2 group transition-colors mb-0.5 cursor-pointer",
-        s.id === sessionId ? "bg-sea-subtle text-sea" : "hover:bg-paper-2 text-ink-soft",
+        "w-full text-left px-3 py-2.5 rounded-sm flex items-center gap-2 group transition-colors mb-0.5 cursor-pointer",
+        s.id === sessionId ? "bg-sea-subtle text-sea font-medium" : "hover:bg-paper-2 text-ink-soft",
       )}
     >
       <span className="flex-1 truncate text-small">
@@ -134,6 +134,8 @@ export interface TinaHistorySidebarProps extends TinaHistoryListProps {
   onNewSession: () => void
   /** 工作台里收起时完全隐藏，不保留 44px 竖条（用对话区按钮重新打开） */
   hideCollapsedRail?: boolean
+  /** 外部已有历史/新建按钮时，隐藏卡片头里的 + 和折叠按钮 */
+  hideHeaderActions?: boolean
 }
 
 /**
@@ -145,15 +147,18 @@ export function TinaHistorySidebar({
   onOpenChange,
   onNewSession,
   hideCollapsedRail = false,
+  hideHeaderActions = false,
   ...listProps
 }: TinaHistorySidebarProps) {
-  // 工作台里收起时不保留 44px 竖条：全局侧栏旁边再挂一条“历史”很挤。
-  if (!open && hideCollapsedRail) return null
   return (
     <div
       className={cn(
-        "shrink-0 border-r border-line-soft bg-surface/60 flex-col transition-all duration-200 hidden lg:flex",
-        open ? "w-[260px]" : "w-[44px]",
+        "shrink-0 overflow-hidden border-r border-line-soft bg-surface/60 flex-col transition-[width,opacity,border-color] duration-200 ease-ease-out-expo hidden lg:flex",
+        open
+          ? "w-[260px] opacity-100"
+          : hideCollapsedRail
+            ? "w-0 border-r-0 opacity-0 pointer-events-none"
+            : "w-[44px] opacity-100",
       )}
     >
       <div
@@ -163,28 +168,30 @@ export function TinaHistorySidebar({
         )}
       >
         {open && (
-          <>
-            <span className="text-card-title font-semibold text-ink-primary flex-1">历史会话</span>
-            <button
-              onClick={onNewSession}
-              className="w-8 h-8 rounded-[6px] flex items-center justify-center text-ink-tertiary hover:text-primary hover:bg-primary-soft transition-colors"
-              title="新建会话"
-            >
-              <Plus className="w-4 h-4" strokeWidth={2} />
-            </button>
-          </>
+          <span className="text-card-title font-semibold text-ink-primary flex-1">历史会话</span>
         )}
-        <button
-          onClick={() => onOpenChange(!open)}
-          className="w-8 h-8 rounded-[6px] flex items-center justify-center text-ink-tertiary hover:text-ink-primary hover:bg-surface-soft transition-colors shrink-0"
-          title={open ? "折叠历史" : "展开历史"}
-        >
-          {open ? (
-            <PanelLeftClose className="w-4 h-4" strokeWidth={2} />
-          ) : (
-            <PanelLeftOpen className="w-4 h-4" strokeWidth={2} />
-          )}
-        </button>
+        {!hideHeaderActions && open && (
+          <button
+            onClick={onNewSession}
+            className="w-8 h-8 rounded-[6px] flex items-center justify-center text-ink-tertiary hover:text-primary hover:bg-primary-soft transition-colors"
+            title="新建会话"
+          >
+            <Plus className="w-4 h-4" strokeWidth={2} />
+          </button>
+        )}
+        {!hideHeaderActions && (
+          <button
+            onClick={() => onOpenChange(!open)}
+            className="w-8 h-8 rounded-[6px] flex items-center justify-center text-ink-tertiary hover:text-ink-primary hover:bg-surface-soft transition-colors shrink-0"
+            title={open ? "折叠历史" : "展开历史"}
+          >
+            {open ? (
+              <PanelLeftClose className="w-4 h-4" strokeWidth={2} />
+            ) : (
+              <PanelLeftOpen className="w-4 h-4" strokeWidth={2} />
+            )}
+          </button>
+        )}
       </div>
 
       {open && <TinaHistoryList {...listProps} />}

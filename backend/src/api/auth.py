@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import threading
 import logging
 
@@ -36,6 +37,7 @@ ZHIXU_PUBLIC_PATHS = (
     "/api/v1/auth/zhixu/login",
     "/api/v1/auth/zhixu/register",
     "/api/v1/auth/zhixu/send-code",
+    "/api/v1/auth/zhixu/device-session",
 )
 
 
@@ -77,10 +79,20 @@ def _client_key(request: Request, username: str) -> str:
 @router.get("/status")
 def status(request: Request, db: Session = Depends(get_db)):
     user = getattr(request.state, "user", None)
+    nickname = None
+    if user is not None:
+        try:
+            from ..models.goal import UserProfile
+
+            row = db.query(UserProfile).first()
+            nickname = row.nickname if row else None
+        except Exception:  # noqa: BLE001
+            nickname = None
     return {
         "configured": auth_service.is_configured(db),
         "authenticated": user is not None,
         "username": getattr(user, "username", None),
+        "nickname": nickname,
     }
 
 
@@ -132,6 +144,32 @@ def logout(
     auth_service.delete_session(db, request.cookies.get(auth_service.SESSION_COOKIE))
     _clear_session_cookie(response)
     return {"ok": True}
+
+
+@router.get("/me/points")
+def me_points(db: Session = Depends(get_db)):
+    """云端积分账户代理；前端用于显示余额和最近消耗。"""
+    from ..services.cloud_read import _get_absolute
+
+    data = _get_absolute(db, "/api/v1/points/me")
+    if not isinstance(data, dict):
+        raise AppError("积分信息暂不可用，请检查云端登录", status_code=502, code="POINTS_UNAVAILABLE")
+    return data
+
+
+@router.get("/me/storage")
+def me_storage(db: Session = Depends(get_db)):
+    """云端存储用量代理：默认套餐 5GB。"""
+    import os
+
+    from ..services.cloud_read import _get_absolute
+
+    data = _get_absolute(db, "/api/v1/auth/users/me/quota")
+    if not isinstance(data, dict):
+        raise AppError("存储用量暂不可用，请检查云端登录", status_code=502, code="STORAGE_UNAVAILABLE")
+    used = int(data.get("storage_used_bytes") or 0)
+    limit = int(os.environ.get("ZHISHI_USER_STORAGE_LIMIT_BYTES") or 5 * 1024 * 1024 * 1024)
+    return {"used_bytes": used, "limit_bytes": limit, "plan_name": data.get("plan_name")}
 
 
 @router.get("/me")
@@ -233,11 +271,20 @@ async def zhixu_login(
     gateway_key = str(payload.get("api_key") or "").strip()
     gateway_base = str(payload.get("llm_base_url") or "").strip()
 
+    remote_user_id = ""
+    try:
+        me = await client.me(token)
+        if isinstance(me, dict):
+            remote_user_id = str(me.get("id") or me.get("user_id") or "").strip()
+    except Exception:  # noqa: BLE001 - 拿不到 id 时不影响登录，本次不做旧数据重置
+        logger.warning("登录后读取 zhixu 用户 id 失败，跳过本地账号身份校验", exc_info=True)
+
     saved_account = zhixu_accounts.save_account(
         db,
         email=username,
         access_token=token,
         base_url=client.base_url,
+        remote_user_id=remote_user_id,
         api_key=gateway_key,
         llm_base_url=gateway_base,
     )
@@ -254,6 +301,7 @@ async def zhixu_login(
                     email=username,
                     access_token=token,
                     base_url=client.base_url,
+                    remote_user_id=remote_user_id,
                     api_key=gateway_key,
                     llm_base_url=gateway_base,
                 )
@@ -283,6 +331,36 @@ async def zhixu_login(
         "base_url": client.base_url,
         # 网关是否就绪（前端可以据此提示「已使用云端模型/OCR」）
         "gateway": bool(saved_account.api_key or gateway_key or saved_account.llm_base_url or gateway_base),
+    }
+
+
+@router.post("/zhixu/device-session")
+async def zhixu_device_session(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """桌面端启动时用已持久化的云端凭据恢复本地登录态，避免每次启动都重新登录。"""
+    account = zhixu_accounts.get_account(db)
+    if account is None or not (account.access_token or "").strip():
+        raise HTTPException(status_code=401, detail="没有可恢复的账号登录态")
+
+    from ..models import AuthUser
+
+    user = (
+        db.query(AuthUser)
+        .filter(AuthUser.username == account.email)
+        .first()
+    )
+    if user is None:
+        user = _ensure_local_user(db, account.email, secrets.token_urlsafe(24))
+    token = auth_service.create_session(db, user)
+    _set_session_cookie(response, request, token)
+    return {
+        "ok": True,
+        "username": user.username,
+        "email": account.email,
+        "restored": True,
     }
 
 

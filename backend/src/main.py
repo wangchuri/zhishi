@@ -47,6 +47,7 @@ from .api.uploads import router as uploads_router
 from .api.media import router as media_router
 from .api.jobs import router as jobs_router
 from .api.sync import router as sync_router
+from .api.storage import router as storage_router
 from .core.config import config
 from .core.database import SessionLocal, init_db, migrate_legacy_data, restore_active_user
 from .core.errors import AppError
@@ -154,6 +155,7 @@ _PUBLIC_API = {
     "/api/v1/auth/zhixu/login",
     "/api/v1/auth/zhixu/register",
     "/api/v1/auth/zhixu/send-code",
+    "/api/v1/auth/zhixu/device-session",
     "/api/v1/pwa-reset",
 }
 
@@ -402,6 +404,7 @@ app.include_router(uploads_router)
 app.include_router(media_router)
 app.include_router(jobs_router)
 app.include_router(sync_router)
+app.include_router(storage_router)
 
 _START_TIME = time.time()
 
@@ -428,12 +431,12 @@ def _on_startup() -> None:
         restored = restore_active_user()
         if restored:
             logger.info("已恢复上次登录的账号库：%s", restored)
-        else:
+        elif not config.remote_only:
             migrated = migrate_legacy_data()
             if migrated:
                 logger.warning("单用户数据已迁移到账号库：%s", migrated)
     except Exception:
-        logger.exception("恢复/迁移账号库失败，继续用匿名库启动")
+        logger.exception("恢复账号库失败")
     config.ensure_dirs()  # 当前账号的 storage 目录
 
     # 旧数据迁移：英语插件卷子 → 主程序 exam_papers；生词本 → english 插件

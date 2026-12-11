@@ -231,8 +231,10 @@ export function TinaFacePanel({
 
   const slot =
     "inline-flex items-center justify-center shrink-0 text-center will-change-transform"
-  const eyeSlot = cn(slot, "w-[1.15em]")
-  const mouthSlot = cn(slot, "w-[1.25em] transition-transform duration-75")
+  const eyeSlot = cn(slot, "w-[1.15em] leading-none")
+  // 日文字体里 ω 的基线和假名不在同一垂直位置，单独往上提一点点，
+  // 否则整张脸看起来嘴是歪的。
+  const mouthSlot = cn(slot, "relative -top-[0.04em] w-[1.15em] leading-none transition-transform duration-75")
   const showThinkMarks = thinking && !usingTool
 
   return (
@@ -248,9 +250,9 @@ export function TinaFacePanel({
       <div
         className={cn(
           "relative flex flex-col items-center justify-center py-5 px-4",
-          "rounded-b-[20px] border-b border-x border-line/80",
+          "rounded-b-xl border-b border-x border-line/80",
           "bg-gradient-to-b from-paper-2/90 to-surface/60",
-          "shadow-[0_8px_24px_-12px_rgba(40,50,70,0.18)]",
+          "shadow-md",
         )}
       >
         <div

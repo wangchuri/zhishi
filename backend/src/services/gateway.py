@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from typing import Optional
 
 import httpx
@@ -48,7 +49,7 @@ OCR_PATH = "/ocr"
 OCR_MAX_BYTES = 200 * 1024 * 1024
 OCR_DAILY_PAGES = 500
 
-_OCR_TIMEOUT = 1800.0  # 一本扫描书可能要几十分钟
+_OCR_TIMEOUT = float(os.environ.get("ZHISHI_OCR_TIMEOUT") or 300.0)  # 单段 OCR 上限；超时写失败原因，不无限挂起
 _OCR_CONNECT_TIMEOUT = 15.0
 
 
@@ -227,19 +228,45 @@ def _ocr_request(
     headers = {"Authorization": f"Bearer {api_key}"}
     name = (filename or "document.pdf").strip() or "document.pdf"
 
-    logger.info("网关 OCR 开始：%s（%.1fMB）", name, len(content) / (1024 * 1024))
+    logger.info(
+        "网关 OCR 开始：%s（%.1fMB，超时 %.0fs，url=%s）",
+        name,
+        len(content) / (1024 * 1024),
+        _OCR_TIMEOUT,
+        url,
+    )
+    started = time.monotonic()
+    import threading
+
+    client = _new_client(timeout)
+    # httpx 的 read timeout 是「两次收到数据之间」的超时，不是整次请求总时长；
+    # 网关偶发只回 keep-alive 时可能永远不结束。这里再挂一个总时长看门狗，
+    # 到点主动 close client，强制请求结束。
+    watchdog = threading.Timer(
+        max(5.0, _OCR_TIMEOUT + 5.0),
+        client.close,
+    )
+    watchdog.daemon = True
+    watchdog.start()
     try:
-        with _new_client(timeout) as client:
-            resp = client.post(
-                url,
-                headers=headers,
-                files={"file": (name, content, "application/pdf")},
-            )
+        resp = client.post(
+            url,
+            headers=headers,
+            files={"file": (name, content, "application/pdf")},
+        )
     except httpx.TimeoutException as exc:
-        raise AppError("网关 OCR 超时，请稍后重试或改用本地 MinerU", status_code=504) from exc
+        logger.warning("网关 OCR 超时：%s（%.1fs）", name, time.monotonic() - started)
+        raise AppError(
+            f"网关 OCR 超时（>{_OCR_TIMEOUT:g}s，已等 {time.monotonic() - started:.0f}s）",
+            status_code=504,
+        ) from exc
     except httpx.HTTPError as exc:
         raise AppError(f"无法连接网关 OCR（{url}）：{exc}", status_code=502) from exc
+    finally:
+        watchdog.cancel()
+        client.close()
 
+    logger.info("网关 OCR 返回：%s HTTP %s，耗时 %.1fs", name, resp.status_code, time.monotonic() - started)
     if resp.status_code >= 400:
         raise AppError(_error_detail(resp), status_code=resp.status_code)
 

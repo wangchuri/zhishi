@@ -19,42 +19,23 @@ export function mapDocLite(raw: unknown): DocLite {
     type: typeof d.type === "string" ? d.type : typeof d.file_type === "string" ? d.file_type : undefined,
     status: typeof d.status === "string" ? d.status : undefined,
     zone: typeof d.zone === "string" ? d.zone : undefined,
+    materialKind:
+      typeof d.material_kind === "string"
+        ? d.material_kind
+        : typeof d.materialKind === "string"
+          ? d.materialKind
+          : undefined,
+    materialKindTitle:
+      typeof d.material_kind_title === "string"
+        ? d.material_kind_title
+        : typeof d.materialKindTitle === "string"
+          ? d.materialKindTitle
+          : undefined,
     questionCount: typeof d.questionCount === "number" ? d.questionCount : undefined,
     wordCount: typeof d.wordCount === "number" ? d.wordCount : undefined,
     updatedAt: typeof d.updatedAt === "string" ? d.updatedAt : undefined,
   }
 }
-
-/** 没登录/没资料时的演示书目：让画布能看见交互，但不冒充真实数据 */
-export const DEMO_DOCS: DocLite[] = [
-  {
-    id: "demo-flutter",
-    name: "Flutter 核心组件",
-    type: "pdf",
-    status: "completed",
-    zone: "study",
-    questionCount: 48,
-    wordCount: 32600,
-  },
-  {
-    id: "demo-lsc",
-    name: "学习科学导论",
-    type: "md",
-    status: "completed",
-    zone: "study",
-    questionCount: 32,
-    wordCount: 18400,
-  },
-  {
-    id: "demo-ds",
-    name: "数据结构与算法",
-    type: "pdf",
-    status: "completed",
-    zone: "study",
-    questionCount: 64,
-    wordCount: 51200,
-  },
-]
 
 async function fetchDocList(): Promise<DocLite[]> {
   // 列表读侧优先走云端（cloud_read），刚上传、还没完成云同步的资料不在云端列表里；
@@ -76,33 +57,17 @@ async function fetchDocList(): Promise<DocLite[]> {
 
 export function useTinaDocs() {
   const [docs, setDocs] = useState<DocLite[]>([])
-  const [docsAreDemo, setDocsAreDemo] = useState(false)
   const [loading, setLoading] = useState(true)
   const aliveRef = useRef(true)
-  // 曾经拿到过真实资料：后续刷新失败时保留它，不要把真实列表换成演示数据
-  const hasRealDocsRef = useRef(false)
 
   const refresh = useCallback(async () => {
     try {
       const list = await fetchDocList()
       if (!aliveRef.current) return
-      if (list.length > 0) {
-        hasRealDocsRef.current = true
-        setDocs(list)
-        setDocsAreDemo(false)
-      } else {
-        hasRealDocsRef.current = false
-        setDocs(DEMO_DOCS)
-        setDocsAreDemo(true)
-      }
+      // 空账号不再注入演示资料；没有资料就展示真正的空状态。
+      setDocs(list)
     } catch {
       if (!aliveRef.current) return
-      if (hasRealDocsRef.current) {
-        setDocsAreDemo(false)
-      } else {
-        setDocs(DEMO_DOCS)
-        setDocsAreDemo(true)
-      }
     } finally {
       if (aliveRef.current) setLoading(false)
     }
@@ -116,5 +81,5 @@ export function useTinaDocs() {
     }
   }, [refresh])
 
-  return { docs, docsAreDemo, loading, refresh }
+  return { docs, docsAreDemo: false, loading, refresh }
 }
