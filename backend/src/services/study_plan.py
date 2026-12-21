@@ -675,6 +675,7 @@ class _ProgressShim:
         "status",
         "advanced_completed",
         "session_id",
+        "updated_at",
     )
 
     def __init__(self, item: dict) -> None:
@@ -687,6 +688,34 @@ class _ProgressShim:
         self.status = item.get("status") or "active"
         self.advanced_completed = bool(item.get("advanced_completed"))
         self.session_id = item.get("session_id")
+        self.updated_at = _parse_cloud_ts(item.get("updated_at"))
+
+
+def _parse_cloud_ts(value) -> Optional[datetime]:
+    """云端 updated_at（ISO 字符串 / 时间戳）→ 带时区 datetime。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _progress_ts(value) -> Optional[float]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    return None
 
 
 class _CloudAnswer:
@@ -855,11 +884,72 @@ class StudyPlanService:
                 r[4].timestamp() if r[4] else 0,
             )
         )
+        # 即使本章已有一部分题，也要把「按页码属于本章但没挂上 chapter_id」的
+        # 孤儿题并进来：否则同一章里新出的题（没挂上章节）在关卡里看不到，
+        # 表现为「编排时有题、点进去/刷新后没这题」。
+        orphan_rows = self._orphan_questions_by_pages(db, document_id, chapter_id)
+        if orphan_rows:
+            seen_ids = {r[0] for r in picked}
+            for qid, tags in orphan_rows:
+                if qid in seen_ids:
+                    continue
+                seen_ids.add(qid)
+                picked.append((qid, tags, None, None, None))
         if picked:
-            return [(r[0], parse_tags(r[1])) for r in picked]
-        # 按 chapter_id 一条都没有：多半是目录重新提取过（chapter_id 换了），老题成了孤儿。
-        # 这时按本章页码范围捞一次，否则会误判「这一章还没有题目」。
-        return self._orphan_questions_by_pages(db, document_id, chapter_id)
+            return [(r[0], parse_tags(r[1]) if isinstance(r[1], str) else (r[1] or [])) for r in picked]
+        return []
+
+    def _assign_chapter_to_generated(
+        self,
+        db: Session,
+        plan: ChapterStudyPlan,
+        pages: list[int] | None,
+    ) -> None:
+        """给刚按页码出的题补挂章节 id。
+
+        出题 Agent 提交题目时 chapter_id 可能为空/写错（模型偶尔漏填或填标题），
+        题会入库成「无章节」的孤儿题：GlobalQuestion 里查得到，但本章候选池
+        ``collect_chapter_questions`` 按 chapter_id 查不到，编排就报「没有题目」，
+        重新进文档又能看到题。这里按本次出题的页码把空/非法 chapter_id 回填成本章。
+        """
+        page_list = [int(p) for p in (pages or []) if str(p).strip()]
+        if not page_list:
+            return
+        path = self._load_path(db, plan.document_id)
+        known = {
+            str(c.get("id") or "")
+            for c in (path or {}).get("chapters") or []
+            if isinstance(c, dict) and str(c.get("id") or "")
+        }
+        try:
+            rows = (
+                db.query(QuestionProvenance)
+                .filter(
+                    QuestionProvenance.document_id == plan.document_id,
+                    QuestionProvenance.page_number.in_(page_list),
+                )
+                .all()
+            )
+            changed = 0
+            for prov in rows:
+                current = str(prov.chapter_id or "").strip()
+                if current and current in known:
+                    continue
+                if current == plan.chapter_id:
+                    continue
+                prov.chapter_id = plan.chapter_id
+                changed += 1
+            if changed:
+                db.commit()
+                logger.info(
+                    "关卡学习：按页码回填 %d 道题的 chapter_id=%s plan=%s",
+                    changed,
+                    plan.chapter_id,
+                    plan.id,
+                )
+        except Exception:  # noqa: BLE001 - 回填失败不影响出题结果
+            db.rollback()
+            logger.warning("关卡学习：回填 chapter_id 失败 plan=%s", plan.id, exc_info=True)
 
     def _orphan_questions_by_pages(
         self, db: Session, document_id: str, chapter_id: str
@@ -1220,6 +1310,38 @@ class StudyPlanService:
         rank = {qid: i for i, qid in enumerate(order)}
         out.sort(key=lambda q: rank.get(q["id"], 10 ** 9))
 
+        # 历史重复题（同题干/同选项/同答案但不同 id）只留第一道，
+        # 避免同一关里出现两道一模一样的题。
+        try:
+            from .question import _canonical
+
+            seen_keys: set[str] = set()
+            deduped: list[dict] = []
+            for q in out:
+                key = _canonical(
+                    {
+                        "stem": q.get("stem") or "",
+                        "question_type": q.get("question_type") or "single_choice",
+                        "options": q.get("options") or [],
+                        "answer": q.get("answer") or "",
+                    }
+                )
+                if key and key in seen_keys:
+                    continue
+                if key:
+                    seen_keys.add(key)
+                deduped.append(q)
+            if len(deduped) != len(out):
+                logger.info(
+                    "关卡学习：候选池去重 %d → %d 道 plan=%s",
+                    len(out),
+                    len(deduped),
+                    plan.id,
+                )
+            out = deduped
+        except Exception:  # noqa: BLE001 - 去重失败不影响候选池
+            logger.debug("关卡学习：候选池去重失败", exc_info=True)
+
         # 进阶挑战：候选池只留中等 / 困难题（1 简单 / 2 中等 / 3 困难）。
         # 未标注难度的老题也排除 —— 没法判断它够不够难，放进进阶会拉低强度。
         if (getattr(plan, "kind", None) or "basic") == "advanced":
@@ -1472,6 +1594,7 @@ class StudyPlanService:
             result = await generate_for_document(
                 plan.document_id, page_numbers=pages, questions_per_page=2
             )
+            self._assign_chapter_to_generated(db, plan, pages)
             made = int(result.get("questions_created") or 0) + int(
                 result.get("questions_reused") or 0
             )
@@ -1525,6 +1648,7 @@ class StudyPlanService:
             result = await generate_for_document(
                 plan.document_id, page_numbers=target_pages, questions_per_page=per_page
             )
+            self._assign_chapter_to_generated(db, plan, target_pages)
             return {
                 "created": int(result.get("questions_created") or 0),
                 "reused": int(result.get("questions_reused") or 0),
@@ -1741,21 +1865,6 @@ class StudyPlanService:
                 plan.status = "failed"
                 plan.phase = None
                 plan.error = f"编排失败：{exc}"[:500]
-                db.commit()
-                return
-
-            if not levels:
-                plan.status = "failed"
-                plan.phase = None
-                # 把补题失败的真实原因带给前端：没页码 / 出题没产出 / 出题报错，处理方式完全不同
-                plan.error = (
-                    f"这一章还没排出来：{build_error}"
-                    if build_error
-                    else (
-                        "这一章还没排出来：编排和现场出题都没成功"
-                        "（检查这一章有没有分页原文 / 模型是否可用），稍后重试即可"
-                    )
-                )[:500]
                 db.commit()
                 return
 
@@ -2083,7 +2192,41 @@ class StudyPlanService:
         """一道题的渲染数据（结构与刷题页的 QuizSessionQuestion 对齐）。"""
         gq = db.get(GlobalQuestion, question_id)
         if gq is None:
-            return None
+            # 本地没有副本（例如计划/题目从云端同步下来、本地题库还没拉全）：
+            # 兜底读云端单题，避免计划里明明排了题、点进去却显示「这一关还没有题目」。
+            cloud_q = None
+            try:
+                from . import cloud_read
+
+                cloud_q = cloud_read.get_question(db, question_id)
+            except Exception:  # noqa: BLE001 - 云端不可用按本地缺失处理
+                logger.info("关卡学习：云端取题失败 question=%s", question_id, exc_info=True)
+            if not isinstance(cloud_q, dict) or not cloud_q.get("id"):
+                return None
+            image_base = document_image_base(document_id)
+            options = cloud_q.get("options")
+            if isinstance(options, str):
+                try:
+                    options = json.loads(options)
+                except (TypeError, ValueError):
+                    options = None
+            item = {
+                "question_id": str(cloud_q.get("id")),
+                "order_index": 0,
+                "stem": absolutize_image_refs(str(cloud_q.get("stem") or ""), image_base),
+                "question_type": cloud_q.get("question_type") or "single_choice",
+                "options": options,
+                "source_type": cloud_q.get("source_type") or "ai_generated",
+                "html_content": cloud_q.get("html_content"),
+                "answer_params": cloud_q.get("answer_params"),
+                "material_id": cloud_q.get("material_id"),
+                "sub_index": cloud_q.get("sub_index"),
+                "answered": False,
+            }
+            from ..plugins.hooks import emit_entity
+
+            item = emit_entity("question", item)
+            return item
         image_base = document_image_base(document_id)
         item = {
             "question_id": gq.id,
@@ -2147,15 +2290,32 @@ class StudyPlanService:
                 "投递 question.presented 失败 question=%s", question_id, exc_info=True
             )
 
-    def _cloud_progress(self, db: Session, plan_id: str):
-        """云端进度（B 方案：以云端为准）；拿不到就用本地行。"""
+    def _cloud_progress(self, db: Session, plan_id: str, local=None):
+        """云端进度（B 方案：以云端为准）；拿不到就用本地行。
+
+        ``local`` 传入本地 ORM 进度时做一次新旧比较：进度上云是 0.5s 防抖后台推送，
+        刚答完题的瞬间云端还是旧队列，若直接拿云端覆盖，会回滚到上一题/空队列
+        （表现为「答完又出现同一题」「这一关还没开始」「不在本关队列」）。
+        云端比本地旧时返回 None，调用方回退本地。
+        """
         try:
             from .cloud_read import list_progress
 
             cloud = list_progress(db, plan_id=plan_id)
             rows = (cloud or {}).get("progress") or []
+            rows = [row for row in rows if isinstance(row, dict)]
             if rows:
-                return _ProgressShim(rows[0])
+                shims = [_ProgressShim(row) for row in rows]
+                latest = max(
+                    shims,
+                    key=lambda item: _progress_ts(item.updated_at) or -1.0,
+                )
+                if local is not None:
+                    cloud_ts = _progress_ts(latest.updated_at)
+                    local_ts = _progress_ts(getattr(local, "updated_at", None))
+                    if cloud_ts is not None and local_ts is not None and local_ts > cloud_ts:
+                        return None
+                return latest
         except Exception:  # noqa: BLE001 - 云端不可用就用本地
             logger.info("读云端进度失败 plan=%s", plan_id, exc_info=True)
         return None
@@ -2163,9 +2323,8 @@ class StudyPlanService:
     def plan_out(self, db: Session, plan: ChapterStudyPlan) -> dict:
         """计划 + 进度 + 当前关卡 + 当前该做的题（前端一个请求就能渲染）。"""
         levels = self._levels(plan)
-        progress = self._cloud_progress(db, plan.id) or db.get(
-            ChapterStudyPlanProgress, plan.id
-        )
+        local_progress = db.get(ChapterStudyPlanProgress, plan.id)
+        progress = self._cloud_progress(db, plan.id, local=local_progress) or local_progress
         state = self._state(plan, progress)
         out = {
             "id": plan.id,
@@ -2192,9 +2351,7 @@ class StudyPlanService:
         completed = state["status"] == "completed"
         out["completed"] = completed
         # 进阶挑战是否也过了：过了就在「已学完」胶囊尾巴上点一笔橙黄
-        prog = self._cloud_progress(db, plan.id) or db.get(
-            ChapterStudyPlanProgress, plan.id
-        )
+        prog = self._cloud_progress(db, plan.id, local=local_progress) or local_progress
         out["advanced_completed"] = bool(getattr(prog, "advanced_completed", False))
         out["progress"] = self._progress_out(state)
         if not completed and 0 <= state["current_level"] < len(levels):
@@ -2455,7 +2612,7 @@ class StudyPlanService:
         # 展示以云端为准，写回也必须从同一份进度开始，否则会用本地旧队列/疑惑
         # 覆盖另一台设备的新进度。shim 只是 DTO，不能 flush/commit；逐字段复制到
         # 本地 ORM 行，后续 _save / _append_doubt 仍只处理真正的 ORM 对象。
-        cloud = self._cloud_progress(db, plan.id)
+        cloud = self._cloud_progress(db, plan.id, local=progress)
         if cloud is not None:
             for field in (
                 "current_level",
@@ -2587,10 +2744,44 @@ class StudyPlanService:
         """判题（复用 quiz_service）→ 按对错重排队列 → 返回下一题/过关状态。"""
         plan, progress, state = self._require_ready(db, plan_id)
         if state["status"] == "completed":
-            raise AppError("这份学习路径已经全部通关")
+            out = self.plan_out(db, plan)
+            out["answer"] = {
+                "status": "already_completed",
+                "question_id": question_id,
+                "already_answered": True,
+            }
+            out["level_cleared"] = False
+            out["plan_completed"] = True
+            out["next_question_id"] = None
+            return out
         if not state["queue"]:
+            # 队列为空通常是刚过关/还没点「我记住了」；如果这道题其实刚答对过
+            # （网络重试 / 连点），按幂等返回当前状态，不报错吓用户。
+            if question_id in state["cleared"]:
+                out = self.plan_out(db, plan)
+                out["answer"] = {
+                    "status": "already_answered",
+                    "question_id": question_id,
+                    "already_answered": True,
+                }
+                out["level_cleared"] = False
+                out["plan_completed"] = False
+                out["next_question_id"] = (out.get("progress") or {}).get("next_question_id")
+                return out
             raise AppError("这一关还没开始，先点「我记住了」")
         if question_id not in state["queue"]:
+            if question_id in state["cleared"]:
+                # 重复提交已答对的题（连点 / 弱网重试）：幂等返回，别报「不在本关」
+                out = self.plan_out(db, plan)
+                out["answer"] = {
+                    "status": "already_answered",
+                    "question_id": question_id,
+                    "already_answered": True,
+                }
+                out["level_cleared"] = False
+                out["plan_completed"] = False
+                out["next_question_id"] = (out.get("progress") or {}).get("next_question_id")
+                return out
             raise AppError("这道题不在本关的待答队列里")
 
         levels = self._levels(plan)
