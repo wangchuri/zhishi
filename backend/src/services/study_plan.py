@@ -2313,18 +2313,32 @@ class StudyPlanService:
                 if local is not None:
                     cloud_ts = _progress_ts(latest.updated_at)
                     local_ts = _progress_ts(getattr(local, "updated_at", None))
-                    if cloud_ts is not None and local_ts is not None and local_ts > cloud_ts:
+                    # 云端时间戳缺失（旧记录没带 updated_at）或与本地相同，都无法证明
+                    # 云端比本地新：本地刚写完（如答题 _save）时应以本地为准。
+                    # 只有云端时间戳明确更新时才用云端（多设备场景）。
+                    if local_ts is not None and (cloud_ts is None or local_ts >= cloud_ts):
                         return None
                 return latest
         except Exception:  # noqa: BLE001 - 云端不可用就用本地
             logger.info("读云端进度失败 plan=%s", plan_id, exc_info=True)
         return None
 
-    def plan_out(self, db: Session, plan: ChapterStudyPlan) -> dict:
-        """计划 + 进度 + 当前关卡 + 当前该做的题（前端一个请求就能渲染）。"""
+    def plan_out(
+        self,
+        db: Session,
+        plan: ChapterStudyPlan,
+        *,
+        progress=None,
+    ) -> dict:
+        """计划 + 进度 + 当前关卡 + 当前该做的题（前端一个请求就能渲染）。
+
+        ``progress`` 传入本次刚写入的进度时直接用这一份，不再回读云端：进度上云是
+        异步防抖推送，刚答完题立刻回读仍是旧队列，会把「下一题」回滚成刚答完的原题。
+        """
         levels = self._levels(plan)
-        local_progress = db.get(ChapterStudyPlanProgress, plan.id)
-        progress = self._cloud_progress(db, plan.id, local=local_progress) or local_progress
+        if progress is None:
+            local_progress = db.get(ChapterStudyPlanProgress, plan.id)
+            progress = self._cloud_progress(db, plan.id, local=local_progress) or local_progress
         state = self._state(plan, progress)
         out = {
             "id": plan.id,
@@ -2351,8 +2365,7 @@ class StudyPlanService:
         completed = state["status"] == "completed"
         out["completed"] = completed
         # 进阶挑战是否也过了：过了就在「已学完」胶囊尾巴上点一笔橙黄
-        prog = self._cloud_progress(db, plan.id, local=local_progress) or local_progress
-        out["advanced_completed"] = bool(getattr(prog, "advanced_completed", False))
+        out["advanced_completed"] = bool(getattr(progress, "advanced_completed", False))
         out["progress"] = self._progress_out(state)
         if not completed and 0 <= state["current_level"] < len(levels):
             level = levels[state["current_level"]]
@@ -2644,7 +2657,7 @@ class StudyPlanService:
         """用户点「我记住了」：把本关题目排进队列，返回第一道题。"""
         plan, progress, state = self._require_ready(db, plan_id)
         if state["status"] == "completed":
-            return self.plan_out(db, plan)
+            return self.plan_out(db, plan, progress=progress)
         levels = self._levels(plan)
         level = levels[state["current_level"]]
         if not state["queue"]:
@@ -2652,7 +2665,7 @@ class StudyPlanService:
             state["cleared"] = []
             state["attempts"] = {}
             self._save(db, progress, state)
-        out = self.plan_out(db, plan)
+        out = self.plan_out(db, plan, progress=progress)
         # F10：队列刚生成 → 用户看到第一道题 = 真展示
         self._emit_plan_question_presented(plan, out, trigger="plan_level")
         return out
@@ -2669,7 +2682,7 @@ class StudyPlanService:
         state["attempts"] = {}
         state["session_id"] = None
         self._save(db, progress, state)
-        out = self.plan_out(db, plan)
+        out = self.plan_out(db, plan, progress=progress)
         # F10：重来本关后重新发第一题 = 真展示
         self._emit_plan_question_presented(plan, out, trigger="plan_level")
         return out
@@ -2744,7 +2757,7 @@ class StudyPlanService:
         """判题（复用 quiz_service）→ 按对错重排队列 → 返回下一题/过关状态。"""
         plan, progress, state = self._require_ready(db, plan_id)
         if state["status"] == "completed":
-            out = self.plan_out(db, plan)
+            out = self.plan_out(db, plan, progress=progress)
             out["answer"] = {
                 "status": "already_completed",
                 "question_id": question_id,
@@ -2758,7 +2771,7 @@ class StudyPlanService:
             # 队列为空通常是刚过关/还没点「我记住了」；如果这道题其实刚答对过
             # （网络重试 / 连点），按幂等返回当前状态，不报错吓用户。
             if question_id in state["cleared"]:
-                out = self.plan_out(db, plan)
+                out = self.plan_out(db, plan, progress=progress)
                 out["answer"] = {
                     "status": "already_answered",
                     "question_id": question_id,
@@ -2772,7 +2785,7 @@ class StudyPlanService:
         if question_id not in state["queue"]:
             if question_id in state["cleared"]:
                 # 重复提交已答对的题（连点 / 弱网重试）：幂等返回，别报「不在本关」
-                out = self.plan_out(db, plan)
+                out = self.plan_out(db, plan, progress=progress)
                 out["answer"] = {
                     "status": "already_answered",
                     "question_id": question_id,
@@ -2860,7 +2873,7 @@ class StudyPlanService:
                 reason=normalize_stuck_reason(stuck_reason) if stuck_reason else "unknown",
             )
 
-        out = self.plan_out(db, plan)
+        out = self.plan_out(db, plan, progress=progress)
         out["answer"] = result
         out["level_cleared"] = level_cleared
         out["plan_completed"] = state["status"] == "completed"
@@ -3034,7 +3047,7 @@ class StudyPlanService:
         key = str(doubt.get("id")) if doubt is not None else "free"
         entry = self._append_doubt(db, progress, idx, key, text, answer)
 
-        out = self.plan_out(db, plan)
+        out = self.plan_out(db, plan, progress=progress)
         out["doubt"] = {"level_index": idx, "doubt_id": key, **entry}
         return out
 
