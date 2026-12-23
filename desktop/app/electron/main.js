@@ -37,8 +37,11 @@ const electron_1 = require("electron");
 const child_process_1 = require("child_process");
 const fs = __importStar(require("fs"));
 const http = __importStar(require("http"));
+const os = __importStar(require("os"));
 const path = __importStar(require("path"));
+const updater = require("./updater");
 const DEV = process.argv.includes("--dev");
+const UPDATES_ENABLED = electron_1.app.isPackaged || process.env.ZHISHI_UPDATES_FORCE === "1";
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
 const BACKEND_URL = (process.env.ZHISHI_BACKEND_URL || "http://127.0.0.1:7777").replace(/\/+$/, "");
 const HEALTH_URL = `${BACKEND_URL}/health`;
@@ -50,6 +53,25 @@ let logFilePath = "";
 const logLines = [];
 let stdoutBuf = "";
 let stderrBuf = "";
+const updateState = {
+    supported: false,
+    status: "idle",
+    shellVersion: "",
+    currentVersion: "",
+    latestVersion: "",
+    updateType: "",
+    notes: "",
+    progress: null,
+    error: "",
+    checkedAt: "",
+};
+let updateServiceStarted = false;
+let updateChecking = false;
+let updatePromptedVersion = "";
+/** 本次启动前已替换文件、等待后端健康检查确认的更新版本（启动失败会回滚） */
+let pendingAppliedUpdateVersion = "";
+/** 已从整包升级备份恢复用户数据，等新版本启动成功后删除备份 */
+let pendingDataRestoreCleanup = false;
 function repoRoot() {
     return path.resolve(__dirname, "..", "..", "..");
 }
@@ -197,6 +219,7 @@ function tryStartBackend() {
             // 必须和后端默认端口一致：main.py 现在读 ZHISHI_PORT（默认 17777），
             // 而下面 BACKEND_URL 写的是 7777。桌面端用独立端口，别和开发用的 17777 撞。
             ZHISHI_PORT: process.env.ZHISHI_PORT || "7777",
+            ZHISHI_APP_VERSION: process.env.ZHISHI_APP_VERSION || electron_1.app.getVersion(),
             PYTHONUNBUFFERED: "1",
             PYTHONIOENCODING: "utf-8",
         };
@@ -327,14 +350,15 @@ function createSplash() {
     win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
     return win;
 }
-async function ensureBackendReady(splash) {
+async function ensureBackendReady(splash, options) {
+    const silent = Boolean(options && options.silent);
     if (await checkHealth()) {
         pushLog("检测到本机后端已在运行，跳过拉起", "sys");
         return true;
     }
     const started = tryStartBackend();
     if (!started.ok) {
-        if (!splash.isDestroyed()) {
+        if (!silent && !splash.isDestroyed()) {
             await electron_1.dialog.showMessageBox(splash, {
                 type: "error",
                 title: "竹渐",
@@ -345,7 +369,7 @@ async function ensureBackendReady(splash) {
         return false;
     }
     const ok = await waitForBackend(180_000);
-    if (!ok && !splash.isDestroyed()) {
+    if (!ok && !silent && !splash.isDestroyed()) {
         await electron_1.dialog.showMessageBox(splash, {
             type: "error",
             title: "竹渐",
@@ -406,16 +430,535 @@ function registerIpc() {
         await electron_1.shell.openExternal(parsed.toString());
         return true;
     });
+    electron_1.ipcMain.handle("zhishi:update-get-state", () => snapshotUpdateState());
+    electron_1.ipcMain.handle("zhishi:update-check", async () => {
+        return await checkForUpdates({ manual: true });
+    });
+    electron_1.ipcMain.handle("zhishi:update-restart", async () => {
+        const backendDir = currentBackendDir();
+        const pending = await updater.readPending(backendDir);
+        if (!pending)
+            return { ok: false, message: "没有已下载的更新" };
+        if (pending.type === "installer") {
+            const installerPath = path.join(updater.stagingRootFor(backendDir), "downloads", pending.file);
+            return await launchDownloadedInstaller(installerPath);
+        }
+        return await restartAndApplyUpdate();
+    });
+}
+// ---- 自动更新 ----
+function currentBackendDir() {
+    const launch = resolveBackendLaunch();
+    if (launch && launch.cwd)
+        return launch.cwd;
+    return path.join(appDir(), "zhishi-backend");
+}
+function snapshotUpdateState() {
+    return { ...updateState };
+}
+function emitUpdateState(patch) {
+    if (patch && typeof patch === "object")
+        Object.assign(updateState, patch);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+            mainWindow.webContents.send("zhishi:update-status", snapshotUpdateState());
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    return snapshotUpdateState();
+}
+function updateManifestUrl() {
+    return (process.env.ZHISHI_UPDATE_MANIFEST_URL || updater.DEFAULT_MANIFEST_URL).trim();
+}
+function updatesFetch(url, init) {
+    return electron_1.net.fetch(url, init);
+}
+async function showUpdateDialog(options) {
+    const opts = { type: "info", title: "竹渐更新", ...options };
+    if (mainWindow && !mainWindow.isDestroyed())
+        return electron_1.dialog.showMessageBox(mainWindow, opts);
+    return electron_1.dialog.showMessageBox(opts);
+}
+async function waitForBackendStopped(maxMs) {
+    const limit = Number(maxMs) > 0 ? Number(maxMs) : 8000;
+    const started = Date.now();
+    while (Date.now() - started < limit) {
+        if (!(await checkHealth(600)))
+            return true;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    return false;
+}
+/** 整包升级前的数据备份放在安装目录之外（userData），卸载/覆盖安装都碰不到 */
+function dataBackupDir() {
+    return path.join(electron_1.app.getPath("userData"), "update-data-backup");
+}
+/**
+ * 整包升级后首次启动、拉起后端之前：把升级前的用户数据（storage/data/config.yml/tina.env）
+ * 从安装目录之外的备份恢复回 zhishi-backend/。恢复成功也要等新版本启动成功后才会删除备份。
+ */
+async function restoreDataBackupBeforeStart() {
+    const backupDir = dataBackupDir();
+    if (!fs.existsSync(backupDir))
+        return;
+    const backendDir = currentBackendDir();
+    try {
+        const result = await updater.restoreUserDataBackup(backendDir, backupDir);
+        if (result.restored) {
+            pendingDataRestoreCleanup = true;
+            pushLog(`已恢复升级前的用户数据：${result.entries.join("、")}`, "sys");
+        }
+        else {
+            pushLog(`存在数据备份但未能恢复（${result.reason || "unknown"}），备份保留在 ${backupDir}`, "err");
+        }
+    }
+    catch (err) {
+        pushLog(`恢复升级前的用户数据失败：${err && err.message ? err.message : err}；备份保留在 ${backupDir}`, "err");
+        emitUpdateState({ status: "error", error: "升级后恢复用户数据失败，备份目录已保留" });
+    }
+}
+async function applyPendingResourceUpdateOnStartup() {
+    if (!UPDATES_ENABLED)
+        return;
+    const backendDir = currentBackendDir();
+    try {
+        // 1. 上次替换中途崩溃（journal=applying）→ 回滚旧版本；已替换待确认（applied）→ 等启动成功后确认
+        const recovery = await updater.recoverInterruptedUpdate(backendDir);
+        if (recovery.rolledBack) {
+            pushLog(`上次更新 v${recovery.version} 未完成，已回滚到 v${recovery.oldVersion || "旧版本"}`, "sys");
+            emitUpdateState({
+                status: "error",
+                error: `上次更新 v${recovery.version} 中断，已回滚到旧版本`,
+            });
+        }
+        else if (recovery.pendingConfirm) {
+            pendingAppliedUpdateVersion = recovery.version;
+            pushLog(`检测到已替换待确认的更新 v${recovery.version}（${recovery.type}）`, "sys");
+        }
+        // 2. 清理历史残留备份；有未确认 journal 时 cleanupOldBackups 会自动跳过
+        await updater.cleanupOldBackups(backendDir);
+        // 3. 有待应用更新：在启动后端之前分步替换，旧版本备份保留到启动成功后
+        if (!pendingAppliedUpdateVersion) {
+            const result = await updater.applyPendingUpdate(backendDir);
+            if (result.applied) {
+                pendingAppliedUpdateVersion = result.version;
+                pushLog(`已应用更新 v${result.version}（${result.type}），等待后端启动确认`, "sys");
+                updateState.currentVersion = updater.readRuntimeVersion(backendDir);
+                updateState.latestVersion = result.version;
+                updateState.updateType = result.type;
+            }
+        }
+    }
+    catch (err) {
+        pushLog(`应用待更新失败：${err && err.message ? err.message : err}`, "err");
+    }
+}
+/** 新版本后端启动成功：删除旧版本备份与 journal，确认更新生效 */
+async function confirmStartupUpdate() {
+    if (!pendingAppliedUpdateVersion)
+        return;
+    const backendDir = currentBackendDir();
+    const version = pendingAppliedUpdateVersion;
+    pendingAppliedUpdateVersion = "";
+    try {
+        const confirmed = await updater.confirmAppliedUpdate(backendDir);
+        pushLog(`更新 v${version} 启动成功${confirmed.confirmed ? "，已清理旧版本备份" : ""}`, "sys");
+        emitUpdateState({
+            status: "up-to-date",
+            currentVersion: updater.readRuntimeVersion(backendDir),
+            latestVersion: version,
+            error: "",
+            checkedAt: new Date().toISOString(),
+        });
+    }
+    catch (err) {
+        pushLog(`清理旧版本备份失败：${err && err.message ? err.message : err}`, "err");
+    }
+}
+/** 新版本后端启动失败：按 journal 回滚到旧版本文件，返回是否已回滚 */
+async function rollbackStartupUpdate() {
+    if (!pendingAppliedUpdateVersion)
+        return false;
+    const backendDir = currentBackendDir();
+    const failedVersion = pendingAppliedUpdateVersion;
+    pendingAppliedUpdateVersion = "";
+    stopBackendIfStarted();
+    try {
+        const result = await updater.rollbackAppliedUpdate(backendDir);
+        pushLog(`新版本 v${failedVersion} 启动失败，已回滚到 v${result.version || "旧版本"}`, "err");
+        emitUpdateState({
+            status: "error",
+            currentVersion: updater.readRuntimeVersion(backendDir),
+            error: `更新 v${failedVersion} 启动失败，已回滚到旧版本`,
+        });
+        return Boolean(result.rolledBack);
+    }
+    catch (err) {
+        pushLog(`回滚更新失败：${err && err.message ? err.message : err}`, "err");
+        return false;
+    }
+}
+async function cleanupDataBackupAfterReady() {
+    if (!pendingDataRestoreCleanup)
+        return;
+    pendingDataRestoreCleanup = false;
+    const backupDir = dataBackupDir();
+    const removed = await updater.removeUserDataBackup(backupDir);
+    pushLog(`新版本已正常启动，${removed ? "已清理升级前的数据备份" : `数据备份清理失败，请手动删除：${backupDir}`}`, "sys");
+}
+async function checkForUpdates(options) {
+    const opts = options || {};
+    if (!UPDATES_ENABLED)
+        return snapshotUpdateState();
+    if (updateChecking || ["downloading", "installing"].includes(updateState.status))
+        return snapshotUpdateState();
+    if (updateState.status === "ready")
+        return snapshotUpdateState();
+    updateChecking = true;
+    const backendDir = currentBackendDir();
+    const shellVersion = electron_1.app.getVersion();
+    const runtimeVersion = updater.readRuntimeVersion(backendDir);
+    emitUpdateState({
+        status: "checking",
+        error: "",
+        shellVersion,
+        currentVersion: runtimeVersion,
+    });
+    try {
+        const manifest = await updater.fetchManifest((url, init) => updatesFetch(url, init), updateManifestUrl());
+        const decision = updater.decideUpdate(manifest, { shellVersion, runtimeVersion });
+        emitUpdateState({ checkedAt: new Date().toISOString() });
+        if (decision.action === "none") {
+            emitUpdateState({
+                status: "up-to-date",
+                latestVersion: decision.version || runtimeVersion,
+                updateType: "",
+                notes: "",
+                progress: null,
+            });
+            if (opts.manual) {
+                await showUpdateDialog({
+                    message: "当前已是最新版本",
+                    detail: `当前版本 v${runtimeVersion || "0.0.0"}`,
+                });
+            }
+            return snapshotUpdateState();
+        }
+        if (decision.action === "manual") {
+            const errorText = "该版本需要下载完整安装包，请联系管理员获取新版安装包";
+            emitUpdateState({
+                status: "error",
+                latestVersion: decision.version,
+                updateType: "installer",
+                notes: decision.notes || "",
+                error: errorText,
+                progress: null,
+            });
+            if (opts.manual) {
+                await showUpdateDialog({
+                    type: "warning",
+                    message: `发现新版本 v${decision.version}`,
+                    detail: `${decision.notes ? decision.notes + "\n\n" : ""}${errorText}`,
+                });
+            }
+            return snapshotUpdateState();
+        }
+        if (decision.action === "installer")
+            return await runInstallerUpdateFlow(decision);
+        return await runResourceUpdateFlow(decision, backendDir);
+    }
+    catch (err) {
+        const message = err && err.message ? err.message : String(err);
+        emitUpdateState({ status: "error", error: message, progress: null });
+        if (opts.manual)
+            await showUpdateDialog({ type: "warning", message: "检查更新失败", detail: message });
+        return snapshotUpdateState();
+    }
+    finally {
+        updateChecking = false;
+    }
+}
+async function runResourceUpdateFlow(decision, backendDir) {
+    const artifact = decision.artifact || {};
+    emitUpdateState({
+        status: "downloading",
+        latestVersion: decision.version,
+        updateType: decision.action,
+        notes: decision.notes || "",
+        progress: { received: 0, total: Number(artifact.size) || 0, percent: 0 },
+    });
+    let lastEmit = 0;
+    await updater.prepareResourceUpdate({
+        backendDir,
+        version: decision.version,
+        updateType: decision.action,
+        artifact,
+        notes: decision.notes || "",
+        fetchImpl: (url, init) => updatesFetch(url, init),
+        onProgress: (p) => {
+            const now = Date.now();
+            if (now - lastEmit < 300 && p.percent < 100)
+                return;
+            lastEmit = now;
+            emitUpdateState({ progress: p });
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                try {
+                    mainWindow.setProgressBar(p.percent > 0 ? Math.min(1, p.percent / 100) : 2);
+                }
+                catch {
+                    /* ignore */
+                }
+            }
+        },
+    });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+            mainWindow.setProgressBar(-1);
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    emitUpdateState({ status: "ready", progress: null });
+    pushLog(`更新 v${decision.version} 已下载并暂存（${decision.action}）`, "sys");
+    await promptRestartForReadyUpdate(decision);
+    return snapshotUpdateState();
+}
+async function promptRestartForReadyUpdate(decision) {
+    if (updatePromptedVersion === decision.version)
+        return;
+    updatePromptedVersion = decision.version;
+    const res = await showUpdateDialog({
+        message: `新版本 v${decision.version} 已下载完成`,
+        detail: `${decision.notes ? decision.notes + "\n\n" : ""}重启竹渐后生效；选择「稍后」会在下次启动时自动更新。`,
+        buttons: ["立即重启并更新", "稍后"],
+        defaultId: 0,
+        cancelId: 1,
+    });
+    if (res && res.response === 0)
+        await restartAndApplyUpdate();
+}
+async function restartAndApplyUpdate() {
+    emitUpdateState({ status: "installing" });
+    stopBackendIfStarted();
+    const stopped = await waitForBackendStopped(8000);
+    if (!stopped) {
+        const message = "后端进程未能停止，暂时无法替换程序文件，请退出后重新启动竹渐";
+        emitUpdateState({ status: "error", error: message });
+        await showUpdateDialog({ type: "warning", message: "更新未完成", detail: message });
+        return { ok: false, message };
+    }
+    try {
+        const result = await updater.applyPendingUpdate(currentBackendDir());
+        if (!result.applied) {
+            const message = "没有找到可应用的更新包";
+            emitUpdateState({ status: "error", error: message });
+            return { ok: false, message };
+        }
+        pushLog(`正在应用更新 v${result.version}，重启应用…`, "sys");
+        electron_1.app.relaunch();
+        setImmediate(() => electron_1.app.exit(0));
+        return { ok: true, version: result.version };
+    }
+    catch (err) {
+        const message = err && err.message ? err.message : String(err);
+        emitUpdateState({ status: "error", error: `应用更新失败：${message}` });
+        await showUpdateDialog({ type: "error", message: "应用更新失败", detail: message });
+        return { ok: false, message };
+    }
+}
+async function runInstallerUpdateFlow(decision) {
+    const artifact = decision.artifact || {};
+    const confirm = await showUpdateDialog({
+        message: `发现新版本 v${decision.version}（重大更新）`,
+        detail: `${decision.notes ? decision.notes + "\n\n" : ""}本次更新需要下载并安装完整安装包，下载完成后会自动安装并重启竹渐。`,
+        buttons: ["下载并安装", "稍后"],
+        defaultId: 0,
+        cancelId: 1,
+    });
+    if (!confirm || confirm.response !== 0) {
+        emitUpdateState({
+            status: "idle",
+            latestVersion: decision.version,
+            updateType: "installer",
+            notes: decision.notes || "",
+            progress: null,
+        });
+        return snapshotUpdateState();
+    }
+    emitUpdateState({
+        status: "downloading",
+        latestVersion: decision.version,
+        updateType: "installer",
+        notes: decision.notes || "",
+        progress: { received: 0, total: Number(artifact.size) || 0, percent: 0 },
+    });
+    let lastEmit = 0;
+    const prepared = await updater.prepareInstallerDownload({
+        backendDir: currentBackendDir(),
+        version: decision.version,
+        artifact,
+        notes: decision.notes || "",
+        fetchImpl: (url, init) => updatesFetch(url, init),
+        onProgress: (p) => {
+            const now = Date.now();
+            if (now - lastEmit < 300 && p.percent < 100)
+                return;
+            lastEmit = now;
+            emitUpdateState({ progress: p });
+            if (mainWindow && !mainWindow.isDestroyed()) {
+                try {
+                    mainWindow.setProgressBar(p.percent > 0 ? Math.min(1, p.percent / 100) : 2);
+                }
+                catch {
+                    /* ignore */
+                }
+            }
+        },
+    });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+            mainWindow.setProgressBar(-1);
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    emitUpdateState({ status: "ready", progress: null });
+    pushLog(`安装包 v${decision.version} 已下载，准备安装`, "sys");
+    return await launchDownloadedInstaller(prepared.installerPath);
+}
+async function launchDownloadedInstaller(installerPath) {
+    if (!installerPath || !fs.existsSync(installerPath)) {
+        const message = "未找到已下载的安装包";
+        emitUpdateState({ status: "error", error: message, progress: null });
+        return { ok: false, message };
+    }
+    emitUpdateState({ status: "installing", progress: null });
+    stopBackendIfStarted();
+    await waitForBackendStopped(8000);
+    const backendDir = currentBackendDir();
+    // 整包静默安装会清空安装目录（含 storage/data/config.yml/tina.env）：
+    // 安装前先把用户数据备份到安装目录之外，备份失败就中止安装
+    try {
+        const backup = await updater.backupUserData(backendDir, dataBackupDir(), {
+            version: updater.readRuntimeVersion(backendDir),
+        });
+        pushLog(`整包升级前已备份用户数据（${backup.entries.join("、") || "无"}）：${backup.dir}`, "sys");
+    }
+    catch (err) {
+        const message = `备份用户数据失败，已取消安装以免丢失学习数据：${err && err.message ? err.message : err}`;
+        emitUpdateState({ status: "error", error: message });
+        await showUpdateDialog({ type: "error", message: "未安装更新", detail: message });
+        // 尽量把后端拉起来，避免界面停摆
+        if (tryStartBackend().ok)
+            await waitForBackend(60_000);
+        return { ok: false, message };
+    }
+    const scriptPath = path.join(os.tmpdir(), `zhishi-update-${Date.now()}.cmd`);
+    try {
+        updater.writeInstallerScript({
+            installerPath,
+            appExePath: process.execPath,
+            scriptPath,
+            installDir: appDir(),
+        });
+    }
+    catch (err) {
+        const message = err && err.message ? err.message : String(err);
+        emitUpdateState({ status: "error", error: `准备安装脚本失败：${message}` });
+        return { ok: false, message };
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+            mainWindow.setProgressBar(-1);
+        }
+        catch {
+            /* ignore */
+        }
+    }
+    const child = (0, child_process_1.spawn)("cmd.exe", ["/c", scriptPath], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+    });
+    child.unref();
+    setImmediate(() => electron_1.app.exit(0));
+    return { ok: true };
+}
+function scheduleUpdateChecks() {
+    setTimeout(() => {
+        void checkForUpdates({});
+    }, updater.INITIAL_CHECK_DELAY_MS);
+    setInterval(() => {
+        void checkForUpdates({});
+    }, updater.CHECK_INTERVAL_MS);
+}
+async function handleStartupUpdateFlow() {
+    if (!UPDATES_ENABLED)
+        return;
+    const backendDir = currentBackendDir();
+    emitUpdateState({
+        supported: true,
+        shellVersion: electron_1.app.getVersion(),
+        currentVersion: updater.readRuntimeVersion(backendDir),
+    });
+    try {
+        const pending = await updater.readPending(backendDir);
+        if (pending && pending.type === "installer") {
+            const installerPath = path.join(updater.stagingRootFor(backendDir), "downloads", pending.file);
+            if (fs.existsSync(installerPath)) {
+                updatePromptedVersion = pending.version;
+                emitUpdateState({
+                    status: "ready",
+                    latestVersion: pending.version,
+                    updateType: "installer",
+                    notes: pending.notes || "",
+                });
+                const res = await showUpdateDialog({
+                    message: `已下载新版本 v${pending.version} 安装包`,
+                    detail: `${pending.notes ? pending.notes + "\n\n" : ""}是否现在安装并重启竹渐？`,
+                    buttons: ["立即安装", "稍后"],
+                    defaultId: 0,
+                    cancelId: 1,
+                });
+                if (res && res.response === 0) {
+                    await launchDownloadedInstaller(installerPath);
+                    return;
+                }
+                emitUpdateState({ status: "idle" });
+            }
+        }
+    }
+    catch {
+        /* ignore */
+    }
+    scheduleUpdateChecks();
 }
 async function createWindow() {
+    await applyPendingResourceUpdateOnStartup();
+    if (UPDATES_ENABLED)
+        await restoreDataBackupBeforeStart();
     const splash = createSplash();
-    const ready = await ensureBackendReady(splash);
+    let ready = await ensureBackendReady(splash, { silent: Boolean(pendingAppliedUpdateVersion) });
+    if (!ready && pendingAppliedUpdateVersion) {
+        // 刚替换的新版本起不来：回滚到旧版本后再启动一次，旧版本可恢复
+        const rolledBack = await rollbackStartupUpdate();
+        if (rolledBack) {
+            pushLog("正在用回滚后的旧版本重新启动后端…", "sys");
+            ready = await ensureBackendReady(splash);
+        }
+    }
     if (!ready) {
         if (!splash.isDestroyed())
             splash.close();
         electron_1.app.quit();
         return;
     }
+    await confirmStartupUpdate();
+    await cleanupDataBackupAfterReady();
     mainWindow = new electron_1.BrowserWindow({
         width: 1440,
         height: 960,
@@ -450,6 +993,10 @@ async function createWindow() {
     mainWindow.on("unmaximize", sendMaximized);
     await mainWindow.loadURL(target);
     mainWindow.show();
+    if (!updateServiceStarted) {
+        updateServiceStarted = true;
+        void handleStartupUpdateFlow();
+    }
     if (DEV) {
         // 开发模式：F5 / Ctrl+R 重载渲染进程；Ctrl+Shift+I 开关 DevTools
         mainWindow.webContents.on("before-input-event", (event, input) => {

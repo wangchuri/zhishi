@@ -1,9 +1,26 @@
 export {}
 
+export interface UpdateState {
+  supported?: boolean
+  platform?: string
+  status: "idle" | "checking" | "up-to-date" | "downloading" | "ready" | "installing" | "error" | string
+  shellVersion?: string
+  currentVersion?: string
+  currentVersionCode?: number
+  latestVersion?: string
+  latestVersionCode?: number
+  updateType?: string
+  notes?: string
+  progress?: { received: number; total: number; percent: number } | null
+  error?: string
+  checkedAt?: string
+}
+
 declare global {
   interface Window {
     zhishi?: {
       isElectron?: boolean
+      isAndroid?: boolean
       platform?: string
       backendUrl?: string
       versions?: { electron?: string; chrome?: string }
@@ -17,6 +34,10 @@ declare global {
       openBackendLogFile?: () => Promise<unknown>
       openExternal?: (url: string) => Promise<boolean>
       onBackendLog?: (handler: (line: string) => void) => () => void
+      getUpdateState?: () => Promise<UpdateState>
+      checkForUpdates?: () => Promise<UpdateState>
+      restartToUpdate?: () => Promise<{ ok: boolean; message?: string }>
+      onUpdateStatus?: (handler: (state: UpdateState) => void) => () => void
     }
   }
 }
