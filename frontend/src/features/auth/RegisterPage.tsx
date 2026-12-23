@@ -9,8 +9,11 @@ import { BRAND_CONFIG } from "@/lib/brand"
 import { useAuth } from "@/context/AuthContext"
 import { AppLogo } from "@/components/layout/AppLogo"
 import { hasFullWidthChars, PasswordField } from "./PasswordField"
+import { accountIdentifierError, isPhoneIdentifier } from "./accountIdentifier"
 import { RegisterCaptcha, type CaptchaValue } from "./RegisterCaptcha"
 import { HumanCaptcha, type HumanCaptchaValue } from "./HumanCaptcha"
+import { LegalDocDialog } from "@/features/legal/LegalDocDialog"
+import type { LegalDoc } from "@/features/legal/LegalDocument"
 import {
   AUTH_BUTTON_CLASS,
   AUTH_INPUT_CLASS,
@@ -18,8 +21,6 @@ import {
   AuthScaffold,
 } from "@/components/layout/AuthScaffold"
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-/** 验证码倒计时秒数（防重复点） */
 const RESEND_SECONDS = 60
 
 /**
@@ -51,6 +52,8 @@ export function RegisterPage() {
   /** 本地图形人机验证（始终要求，与云端 register-policy 的 captcha 相互独立） */
   const [humanCaptcha, setHumanCaptcha] = useState<HumanCaptchaValue>({ id: "", answer: "" })
   const [humanCaptchaReset, setHumanCaptchaReset] = useState(0)
+  /** 协议弹层层：当前查看哪份协议；null = 关闭。不切路由，避免表单被卸载 */
+  const [legalDoc, setLegalDoc] = useState<LegalDoc | null>(null)
 
   // 倒计时：每秒减一，归零后按钮恢复可点
   useEffect(() => {
@@ -83,14 +86,18 @@ export function RegisterPage() {
     if (sending || countdown > 0) return
     setError("")
     setNotice("")
-    const mail = email.trim()
-    if (!mail) return setError("请先填写邮箱")
-    if (!EMAIL_RE.test(mail)) return setError("请输入完整的邮箱地址")
+    const account = email.trim()
+    const formatError = accountIdentifierError(account)
+    if (formatError) return setError(formatError)
     setSending(true)
     try {
-      await authApi.zhixuSendCode({ email: mail })
+      await authApi.zhixuSendCode({ email: account })
       setCountdown(RESEND_SECONDS)
-      setNotice("验证码已发送，请查收邮箱（也可能在垃圾箱里）")
+      setNotice(
+        isPhoneIdentifier(account)
+          ? "验证码已发送，请查收短信"
+          : "验证码已发送，请查收邮箱（也可能在垃圾箱里）",
+      )
     } catch (err) {
       setError(humanizeError(err, { context: "auth" }).message)
     } finally {
@@ -103,13 +110,14 @@ export function RegisterPage() {
     if (busy) return
     setError("")
     setNotice("")
-    const mail = email.trim()
+    const account = email.trim()
     const verificationCode = code.trim()
-    if (!mail || !verificationCode || !password) {
-      setError("请填写邮箱、验证码和密码")
+    if (!account || !verificationCode || !password) {
+      setError("请填写邮箱或手机号、验证码和密码")
       return
     }
-    if (!EMAIL_RE.test(mail)) return setError("请输入完整的邮箱地址")
+    const formatError = accountIdentifierError(account)
+    if (formatError) return setError(formatError)
     if (password.length < 6) return setError("密码至少 6 位")
     // 全角符号在密码里与半角不等价，注册时存进去、之后自己都复现不出来
     if (hasFullWidthChars(password)) {
@@ -139,7 +147,7 @@ export function RegisterPage() {
     let registered: { login_ticket?: string } = {}
     try {
       registered = await authApi.zhixuRegister({
-        email: mail,
+        email: account,
         password,
         verification_code: verificationCode,
         confirmed_adult: true,
@@ -167,7 +175,7 @@ export function RegisterPage() {
     // 注册成功 → 自动登录（后端建立本地会话）→ 回首页
     try {
       const loginPayload: { username: string; password: string; login_ticket?: string } = {
-        username: mail,
+        username: account,
         password,
       }
       if (registered?.login_ticket) loginPayload.login_ticket = registered.login_ticket
@@ -204,22 +212,23 @@ export function RegisterPage() {
           <AppLogo size="lg" className="mb-3.5" />
           <h2 className="text-section-title font-semibold text-ink-primary">创建账号</h2>
           <p className="text-caption text-ink-secondary mt-1.5 leading-relaxed">
-            用邮箱注册{BRAND_CONFIG.name}账号，学习记录将在多台设备间自动同步
+            用邮箱或手机号注册{BRAND_CONFIG.name}账号，学习记录将在多台设备间自动同步
           </p>
         </div>
 
         <form className="space-y-3.5" onSubmit={submit} noValidate>
           <input
-            type="email"
+            type="text"
+            inputMode="email"
             name="email"
-            autoComplete="email"
+            autoComplete="username"
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
             enterKeyHint="next"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="邮箱"
+            placeholder="邮箱或手机号"
             className={AUTH_INPUT_CLASS}
           />
 
@@ -295,21 +304,29 @@ export function RegisterPage() {
             />
             <span>
               我已年满 <strong className="text-ink">18 周岁</strong>，并同意
-              <Link
-                to="/terms"
-                onClick={(event) => event.stopPropagation()}
-                className="mx-0.5 font-medium text-sea underline-offset-2 hover:underline"
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setLegalDoc("terms")
+                }}
+                className="mx-0.5 inline cursor-pointer border-0 bg-transparent p-0 align-baseline font-medium text-sea underline-offset-2 hover:underline"
               >
                 《竹渐用户服务协议》
-              </Link>
+              </button>
               与
-              <Link
-                to="/privacy"
-                onClick={(event) => event.stopPropagation()}
-                className="mx-0.5 font-medium text-sea underline-offset-2 hover:underline"
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setLegalDoc("privacy")
+                }}
+                className="mx-0.5 inline cursor-pointer border-0 bg-transparent p-0 align-baseline font-medium text-sea underline-offset-2 hover:underline"
               >
                 《竹渐隐私政策》
-              </Link>
+              </button>
               。
               {BRAND_CONFIG.name}只保存与学习相关的数据。
             </span>
@@ -359,6 +376,7 @@ export function RegisterPage() {
           </Link>
         </p>
       </div>
+      <LegalDocDialog doc={legalDoc} onClose={() => setLegalDoc(null)} />
     </AuthScaffold>
   )
 }
