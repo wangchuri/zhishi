@@ -7,11 +7,14 @@ import logging
 import os
 import shutil
 import tempfile
+import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import Response
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from ..core.config import config
@@ -32,47 +35,67 @@ router = APIRouter(prefix="/api/v1/kb", tags=["kb"])
 # 单个书本包的大小上限（MB）：超限直接拒绝并给明确错误，而不是把内存/磁盘打爆
 MAX_PACKAGE_MB = max(1, int(os.environ.get("ZHISHI_MAX_PACKAGE_MB") or 512))
 
-
-@router.get("/collections", response_model=kb_schemas.CollectionList)
-def list_collections(db: Session = Depends(get_db)):
-    cols = kb_service.list_collections(db)
-    return {
-        "collections": [kb_schemas.KbCollection(**vars(c)) for c in cols],
-        "total": len(cols),
-    }
+# ─── 分片上传（弱网 / 大文件）────────────────────────────
+# 弱网下整文件单请求很容易中途断掉，前端改为按 1MiB 分片上传，每片可单独重试；
+# 服务端把分片落在当前账号 storage 下的临时目录，complete 时按序拼回再走原有入库逻辑。
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+_UPLOAD_TMP_TTL_SECONDS = 24 * 3600
 
 
-@router.post("/collections", response_model=kb_schemas.KbCollection)
-def create_collection(body: kb_schemas.CollectionCreate, db: Session = Depends(get_db)):
-    col = kb_service.create_collection(db, body.name, body.zone, body.description)
-    return kb_schemas.KbCollection(**vars(col))
+def _uploads_tmp_root() -> Path:
+    root = Path(storage.base) / "uploads_tmp"
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
-@router.patch("/collections/{collection_id}", response_model=kb_schemas.KbCollection)
-def update_collection(collection_id: str, body: kb_schemas.CollectionUpdate, db: Session = Depends(get_db)):
-    col = kb_service.update_collection(db, collection_id, body.name, body.description)
-    return kb_schemas.KbCollection(**vars(col))
+def _cleanup_stale_uploads(root: Path) -> None:
+    """清掉超过 24 小时没动过的半截上传，避免临时目录无限增长。"""
+    now = time.time()
+    try:
+        for entry in root.iterdir():
+            if not entry.is_dir():
+                continue
+            try:
+                if now - entry.stat().st_mtime > _UPLOAD_TMP_TTL_SECONDS:
+                    shutil.rmtree(entry, ignore_errors=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
 
 
-@router.post("/upload", response_model=kb_schemas.UploadResult)
-async def upload(
-    file: UploadFile = File(...),
-    collection_id: Optional[str] = Form(None),
-    force_scanned: Optional[str] = Form(None),
-    group_id: Optional[str] = Form(None),
-    db: Session = Depends(get_db),
-):
-    content = await file.read()
+def _upload_session_dir(upload_id: str) -> Optional[Path]:
+    uid = str(upload_id or "").strip()
+    if not uid or "/" in uid or "\\" in uid or ".." in uid:
+        return None
+    root = _uploads_tmp_root().resolve()
+    d = (root / uid).resolve()
+    try:
+        d.relative_to(root)
+    except ValueError:
+        return None
+    return d if d.is_dir() and (d / "meta.json").is_file() else None
+
+
+def _ingest_upload_content(
+    db: Session,
+    *,
+    filename: str,
+    content: bytes,
+    collection_id: Optional[str] = None,
+    force_scanned: bool = False,
+    group_id: Optional[str] = None,
+) -> kb_schemas.UploadResult:
+    """把已收到完整字节的文件入库（普通上传与分片上传 complete 共用）。"""
     if not content:
         raise AppError("空文件不能入库")
-    is_pdf = (file.filename or "").lower().endswith(".pdf")
-    force = (force_scanned or "").lower() in ("1", "true", "yes", "on")
+    is_pdf = filename.lower().endswith(".pdf")
     doc = kb_service.ingest_upload(
         db,
-        filename=file.filename or "unnamed",
+        filename=filename or "unnamed",
         content=content,
         collection_id=collection_id,
-        force_scanned=force,
+        force_scanned=force_scanned,
         # PDF（尤其扫描件）解析耗时，放后台执行，前端轮询状态
         async_parse=is_pdf,
         group_id=group_id or None,
@@ -105,6 +128,139 @@ async def upload(
         ocr_processed=doc.is_scanned_pdf,
         ocr_status=ocr_status,
         completed_tasks=completed or None,
+    )
+
+
+class UploadInitBody(BaseModel):
+    filename: str = "unnamed"
+    size: int = 0
+    collection_id: Optional[str] = None
+    force_scanned: bool = False
+    group_id: Optional[str] = None
+
+
+class UploadCompleteBody(BaseModel):
+    upload_id: str
+
+
+@router.post("/upload/init")
+def upload_init(body: UploadInitBody):
+    """开启一次分片上传，返回 upload_id 与建议分片大小。"""
+    root = _uploads_tmp_root()
+    _cleanup_stale_uploads(root)
+    upload_id = uuid.uuid4().hex
+    d = root / upload_id
+    d.mkdir(parents=True, exist_ok=True)
+    meta = {
+        "filename": body.filename or "unnamed",
+        "size": max(0, int(body.size or 0)),
+        "collection_id": body.collection_id,
+        "force_scanned": bool(body.force_scanned),
+        "group_id": body.group_id,
+        "chunk_size": UPLOAD_CHUNK_SIZE,
+        "created_at": time.time(),
+    }
+    (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+    return {"upload_id": upload_id, "chunk_size": UPLOAD_CHUNK_SIZE}
+
+
+@router.post("/upload/chunk")
+async def upload_chunk(
+    upload_id: str = Form(...),
+    index: int = Form(...),
+    file: UploadFile = File(...),
+):
+    """接收一个分片。同一 index 重试会覆盖旧分片（幂等）。"""
+    d = _upload_session_dir(upload_id)
+    if d is None:
+        raise AppError("上传会话不存在或已过期，请重新上传", status_code=404)
+    if index < 0 or index > 100000:
+        raise AppError("分片序号非法", status_code=400)
+    data = await file.read()
+    if not data:
+        raise AppError("分片内容为空", status_code=400)
+    target = d / f"chunk_{index:06d}.part"
+    tmp = d / f"chunk_{index:06d}.tmp"
+    tmp.write_bytes(data)
+    os.replace(tmp, target)
+    return {"upload_id": upload_id, "index": index, "size": len(data), "received": True}
+
+
+@router.post("/upload/complete", response_model=kb_schemas.UploadResult)
+def upload_complete(body: UploadCompleteBody, db: Session = Depends(get_db)):
+    """合并全部分片并入库；成功后清理临时目录。"""
+    d = _upload_session_dir(body.upload_id)
+    if d is None:
+        raise AppError("上传会话不存在或已过期，请重新上传", status_code=404)
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    expected = int(meta.get("size") or 0)
+    parts = sorted(d.glob("chunk_*.part"))
+    if not parts:
+        raise AppError("还没有收到任何分片，请重新上传")
+    indexes: list[int] = []
+    for part in parts:
+        try:
+            indexes.append(int(part.stem.split("_", 1)[1]))
+        except (IndexError, ValueError):
+            continue
+    if indexes and indexes != list(range(len(indexes))):
+        raise AppError("分片不连续，请重新上传", status_code=400)
+    content = b"".join(p.read_bytes() for p in parts)
+    if expected and len(content) != expected:
+        raise AppError(
+            f"文件不完整：收到 {len(content)} 字节，应为 {expected} 字节，请重试",
+            status_code=400,
+        )
+    result = _ingest_upload_content(
+        db,
+        filename=str(meta.get("filename") or "unnamed"),
+        content=content,
+        collection_id=meta.get("collection_id"),
+        force_scanned=bool(meta.get("force_scanned")),
+        group_id=meta.get("group_id"),
+    )
+    shutil.rmtree(d, ignore_errors=True)
+    return result
+
+
+@router.get("/collections", response_model=kb_schemas.CollectionList)
+def list_collections(db: Session = Depends(get_db)):
+    cols = kb_service.list_collections(db)
+    return {
+        "collections": [kb_schemas.KbCollection(**vars(c)) for c in cols],
+        "total": len(cols),
+    }
+
+
+@router.post("/collections", response_model=kb_schemas.KbCollection)
+def create_collection(body: kb_schemas.CollectionCreate, db: Session = Depends(get_db)):
+    col = kb_service.create_collection(db, body.name, body.zone, body.description)
+    return kb_schemas.KbCollection(**vars(col))
+
+
+@router.patch("/collections/{collection_id}", response_model=kb_schemas.KbCollection)
+def update_collection(collection_id: str, body: kb_schemas.CollectionUpdate, db: Session = Depends(get_db)):
+    col = kb_service.update_collection(db, collection_id, body.name, body.description)
+    return kb_schemas.KbCollection(**vars(col))
+
+
+@router.post("/upload", response_model=kb_schemas.UploadResult)
+async def upload(
+    file: UploadFile = File(...),
+    collection_id: Optional[str] = Form(None),
+    force_scanned: Optional[str] = Form(None),
+    group_id: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    content = await file.read()
+    force = (force_scanned or "").lower() in ("1", "true", "yes", "on")
+    return _ingest_upload_content(
+        db,
+        filename=file.filename or "unnamed",
+        content=content,
+        collection_id=collection_id,
+        force_scanned=force,
+        group_id=group_id or None,
     )
 
 

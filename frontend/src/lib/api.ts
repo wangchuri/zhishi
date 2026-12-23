@@ -890,6 +890,128 @@ export function normalizeChatHistory(res: unknown): Array<Record<string, unknown
 
 // ─── KB (知识库) ───────────────────────────────────────
 
+/** 超过这个大小改走分片上传（小文件保持单请求，减少弱网以外的额外开销） */
+const UPLOAD_CHUNK_THRESHOLD = 512 * 1024
+/** 分片大小：弱网下单片越小、重试代价越低 */
+const UPLOAD_CHUNK_SIZE = 1024 * 1024
+const UPLOAD_MAX_ATTEMPTS = 4
+
+/** XHR 上传（拿真实进度）；不用 fetch 是因为 fetch 没有上传进度事件 */
+function _xhrUpload(
+  url: string,
+  body: FormData,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open("POST", url)
+    xhr.withCredentials = true
+    if (onProgress) {
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) onProgress(e.loaded, e.total)
+      }
+    }
+    xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText })
+    xhr.onerror = () => reject(new Error("网络中断，上传没有成功"))
+    xhr.ontimeout = () => reject(new Error("上传超时，请重试"))
+    xhr.onabort = () => reject(new Error("上传已取消"))
+    xhr.send(body)
+  })
+}
+
+function _isRetryableUploadStatus(status: number): boolean {
+  return status === 0 || status === 408 || status === 429 || status >= 500
+}
+
+/** 带指数退避重试的 XHR 上传：只对网络错误 / 超时 / 5xx / 429 重试 */
+async function _xhrUploadWithRetry(
+  url: string,
+  makeBody: () => FormData,
+  onProgress?: (loaded: number, total: number) => void,
+): Promise<{ status: number; text: string }> {
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < UPLOAD_MAX_ATTEMPTS; attempt++) {
+    try {
+      const res = await _xhrUpload(url, makeBody(), onProgress)
+      if (!_isRetryableUploadStatus(res.status)) return res
+      lastError = new Error(`服务器暂时不可用（HTTP ${res.status}）`)
+    } catch (err) {
+      lastError = err
+    }
+    if (attempt < UPLOAD_MAX_ATTEMPTS - 1) {
+      await new Promise((resolve) => setTimeout(resolve, 400 * Math.pow(2, attempt)))
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("上传失败，请检查网络后重试")
+}
+
+async function _uploadInChunks(
+  file: File,
+  opts: {
+    collectionId?: string
+    forceScanned?: boolean
+    groupId?: string
+    onProgress?: (pct: number) => void
+  },
+): Promise<any> {
+  const base = getApiBase()
+  const init = await request<{ upload_id: string; chunk_size?: number }>(
+    "POST",
+    "/api/v1/kb/upload/init",
+    {
+      filename: file.name,
+      size: file.size,
+      collection_id: opts.collectionId || null,
+      force_scanned: Boolean(opts.forceScanned),
+      group_id: opts.groupId || null,
+    },
+  )
+  const uploadId = String(init?.upload_id || "")
+  if (!uploadId) throw new Error("上传初始化失败，请重试")
+  const chunkSize = Math.max(64 * 1024, Number(init?.chunk_size) || UPLOAD_CHUNK_SIZE)
+  const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize))
+  for (let index = 0; index < totalChunks; index++) {
+    const start = index * chunkSize
+    const blob = file.slice(start, Math.min(file.size, start + chunkSize))
+    const makeBody = () => {
+      const fd = new FormData()
+      fd.append("upload_id", uploadId)
+      fd.append("index", String(index))
+      fd.append("file", blob, `${file.name}.part${index}`)
+      return fd
+    }
+    const res = await _xhrUploadWithRetry(
+      `${base}/api/v1/kb/upload/chunk`,
+      makeBody,
+      (loaded) => {
+        if (!opts.onProgress) return
+        const done = start + Math.min(loaded, blob.size)
+        opts.onProgress(Math.min(100, Math.round((done / Math.max(1, file.size)) * 100)))
+      },
+    )
+    if (res.status < 200 || res.status >= 300) {
+      throw _apiError(res.status, res.text)
+    }
+    opts.onProgress?.(Math.min(100, Math.round(((start + blob.size) / Math.max(1, file.size)) * 100)))
+  }
+  try {
+    return await request<any>("POST", "/api/v1/kb/upload/complete", { upload_id: uploadId })
+  } catch (err) {
+    // 上一次 complete 其实已经入库成功、只是响应丢了：重试时按「已上传过」返回，
+    // 别让用户看到一条吓人的红字错误。
+    if (err instanceof ApiError && err.status === 409) {
+      return {
+        message: "该文件已上传过",
+        status: "duplicate",
+        batch_id: "",
+        document_id: "",
+        file_name: file.name,
+      }
+    }
+    throw err
+  }
+}
+
 export const kbApi = {
   listCollections() {
     return request<any>("GET", "/api/v1/kb/collections")
@@ -903,7 +1025,7 @@ export const kbApi = {
     return request<any>("PATCH", `/api/v1/kb/collections/${collectionId}`, data)
   },
 
-  upload(file: File, collectionId?: string, forceScanned?: boolean, groupId?: string) {
+  upload(file: File, collectionId?: string, forceScanned?: boolean, groupId?: string, onProgress?: (pct: number) => void) {
     const formData = new FormData()
     formData.append("file", file)
     if (collectionId) {
@@ -914,6 +1036,11 @@ export const kbApi = {
     }
     if (groupId) {
       formData.append("group_id", groupId)
+    }
+    // 大文件走分片上传：弱网下整包上传极易中途断开，分片后每片可独立重试，
+    // 断在 90% 也不用从头再来（只重传失败的那一片）。
+    if (file.size > UPLOAD_CHUNK_THRESHOLD) {
+      return _uploadInChunks(file, { collectionId, forceScanned, groupId, onProgress })
     }
     return request<any>("POST", "/api/v1/kb/upload", formData, true)
   },

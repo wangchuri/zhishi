@@ -442,19 +442,14 @@ export function StudyWorkspacePage() {
             )
           }
         })
-        .catch((err: unknown) => {
-          // 以前这里是空 catch：接口一报错卡片就永远停在「编排中」，
-          // 用户只看到无限转圈、完全不知道发生了什么。至少把原因露出来。
+        .catch(() => {
+          // 偶发超时 / 断网不代表后台编排失败：保持「编排中」继续轮询原任务，
+          // 只提示查询暂时失败；后台明确返回 status=failed 才显示编排失败。
           if (cancelled) return
-          setOrch({
-            phase: "failed",
-            planId,
-            chapterTitle: orch.chapterTitle,
-            error:
-              err instanceof Error
-                ? `查询编排状态失败：${err.message}`
-                : "查询编排状态失败，点「重新编排」再试一次",
-          })
+          const hint = "查询编排状态暂时失败，正在重试…"
+          setOrch((prev) =>
+            prev && prev.phase === "generating" && prev.hint !== hint ? { ...prev, hint } : prev,
+          )
         })
     }, 1500)
     return () => {
