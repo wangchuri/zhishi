@@ -26,8 +26,9 @@
 - (void)appendLog:(NSString *)line {
     if (line.length == 0) return;
     os_log_t logger = os_log_create("com.zhishi.runtimepoc", "python");
+    // 注意：这里绝不能再 NSLog/写 stderr——Python 的 stderr 已被 dup2 到
+    // 本模块的管道；再写 stderr 会形成 日志→管道→日志 的递归回环。
     os_log_info(logger, "%{public}@", line);
-    NSLog(@"[Python] %@", line);
     @synchronized (self) {
         if (self.logFilePath.length > 0) {
             NSFileManager *fm = [NSFileManager defaultManager];

@@ -76,7 +76,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
             dataDir: dataURL.path,
             port: port,
             logHandler: { [weak self] line in
-                NSLog("[PythonRuntime] %@", line)
+                // 不要 NSLog：stderr 已接 Python 管道，会形成日志回环。
                 DispatchQueue.main.async {
                     self?.updateStatus("Python: \(line)")
                 }
