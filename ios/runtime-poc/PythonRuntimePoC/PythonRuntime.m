@@ -9,6 +9,7 @@
 @property (nonatomic, strong) NSThread *pythonThread;
 @property (nonatomic, strong, nullable) NSPipe *logPipe;
 @property (nonatomic, copy, nullable) void (^logHandler)(NSString *line);
+@property (nonatomic, copy, nullable) NSString *logFilePath;
 @end
 
 @implementation PythonRuntime
@@ -27,6 +28,25 @@
     os_log_t logger = os_log_create("com.zhishi.runtimepoc", "python");
     os_log_info(logger, "%{public}@", line);
     NSLog(@"[Python] %@", line);
+    @synchronized (self) {
+        if (self.logFilePath.length > 0) {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            if (![fm fileExistsAtPath:self.logFilePath]) {
+                [fm createFileAtPath:self.logFilePath contents:nil attributes:nil];
+            }
+            NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:self.logFilePath];
+            if (handle != nil) {
+                @try {
+                    [handle seekToEndOfFile];
+                    NSData *data = [[line stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+                    [handle writeData:data];
+                } @catch (NSException *exception) {
+                } @finally {
+                    [handle closeFile];
+                }
+            }
+        }
+    }
     if (self.logHandler) {
         self.logHandler(line);
     }
@@ -58,7 +78,9 @@
         if (self.started) return;
         self.started = YES;
         self.logHandler = logHandler;
+        self.logFilePath = [dataDir stringByAppendingPathComponent:@"runtime.log"];
     }
+    [self appendLog:[NSString stringWithFormat:@"PythonRuntime start resource=%@ data=%@ port=%ld", resourcePath, dataDir, (long)port]];
     [self installStdioPipe];
     self.pythonThread = [[NSThread alloc] initWithTarget:self
                                                  selector:@selector(runPython:)
@@ -79,6 +101,7 @@
         NSInteger port = [args[@"port"] integerValue] ?: 17777;
         NSString *pythonHome = [resourcePath stringByAppendingPathComponent:@"python"];
         NSString *appPath = [resourcePath stringByAppendingPathComponent:@"app"];
+        [self appendLog:[NSString stringWithFormat:@"pythonHome=%@ appPath=%@", pythonHome, appPath]];
 
         setenv("ZHISHI_IOS", "1", 1);
         setenv("ZHISHI_IOS_DATA", dataDir.fileSystemRepresentation, 1);
