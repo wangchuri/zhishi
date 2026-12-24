@@ -87,7 +87,8 @@ jobs:
             echo "--- app container: $CONTAINER ---" >&2
             if [ -n "$CONTAINER" ]; then
               echo "--- runtime.log ---" >&2
-              cat "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" >&2 || true
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/runtime.log 2>/dev/null || true
+              cat /tmp/runtime.log >&2 || true
             fi
             exit 1
           fi
@@ -117,7 +118,8 @@ jobs:
           echo "--- app container: $CONTAINER ---" >&2
           if [ -n "$CONTAINER" ]; then
             echo "--- runtime.log ---" >&2
-            cat "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" >&2 || true
+            cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/runtime.log 2>/dev/null || true
+            cat /tmp/runtime.log >&2 || true
           fi
           exit 1
 
@@ -149,4 +151,4 @@ jobs:
             /tmp/health.json
             /tmp/modules.json
             /tmp/state.json
-            ios/runtime-poc/build/Build/Products/Debug-iphonesimulator/PythonRuntimePoC.app
+            /tmp/runtime.log
