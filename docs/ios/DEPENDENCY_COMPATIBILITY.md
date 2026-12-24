@@ -79,11 +79,11 @@
 | httpx | 0.27.0 | A | 纯 Python；SSE/HTTP 客户端 |
 | cryptography | ≥41.0 | B | Phase 5 用 PySwift **48.0.0** cp313 abi3 iOS wheel 跑通导入（模拟器）；桌面 49.0.0，版本需对齐/回归 |
 | pymupdf | ≥1.24.0 | C/D | C/MuPDF；无 iOS Wheel；Android 也避开了它（用 pdfminer/PDFBox）；iOS 建议 PDFKit 桥 + pdfminer 文本 |
-| pdfplumber | ≥0.11.0 | B | 纯 Python + Pillow/pdfminer；本身无原生扩展 |
+| pdfplumber | ≥0.11.0 | B | 纯 Python + Pillow/pdfminer；本轮未直接使用；iOS 用 pdfminer.six |
 | PyPDF2 | ≥3.0.0 | A | 纯 Python |
 | python-docx | ≥1.0.0 | C | 依赖 lxml（C）；PySwift/PyPI 均未核对到 lxml iOS Wheel，需交叉编译或原生 XML 桥 |
 | Pillow | ≥10.0.0 | B | PyPI **已有 cp313 iOS arm64/iphonesimulator Wheel**（13.0.0） |
-| chromadb | ≥0.5.0 | C/D | 含 Rust 扩展、onnxruntime、tokenizers 等；Android 已改为原生 ONNX + FTS5；iOS 需同样替代 |
+| chromadb | ≥0.5.0 | C/D | 含 Rust 扩展、onnxruntime、tokenizers 等；Android 已改为原生 ONNX + FTS5；iOS 当前明确退回 FTS5 关键词（`_pick_mobile_store`），语义检索待 ONNX 桥接 |
 | fastembed | ≥0.4.0 | C/D | onnxruntime + tokenizers + numpy；无 iOS Wheel；Android 未使用 |
 | tina-python | 0.7.4 | A | 纯 Python；依赖 httpx/python-dotenv |
 | sherpa-onnx | 2.0.4 | C/D | C++ 原生；无 iOS Python Wheel；Android 当前未安装；ASR 需原生桥或明确降级 |
@@ -167,6 +167,13 @@ numpy 2.4.6 / cryptography 48.0.0；`is_ios=true`，数据目录在 Application 
 前端资源目录指向 App Bundle 内 `web/`。首次 import 约 27 秒（Debug 模拟器）。
 详见 [PHASE5_IMPORT_PROBE.md](./PHASE5_IMPORT_PROBE.md)。
 **注意：目前只验证 import，真实 71 条路由尚未挂载到 iOS 本地服务器，真实前端未托管。**
+
+## 5.3 真实业务与降级（2026-12-24）
+
+- English 复习（decks/add/next/grade）已在 iOS 真实 backend 跑通，`fsrs 6.3.4` + SQLite。
+- `rag`：iOS 明确退回 FTS5 关键词检索（有 warning），语义检索待 ONNX 桥；Android 行为不变。
+- PDF：iOS 文本走 `pdfminer.six 20260107`（与 Android 相同分支）；PDF 内嵌图片在 iOS 明确降级为空并 warning（PDFKit 桥待做）；`pypdf 6.16.1` 已加入。
+- 详见 [PHASE5_BUSINESS_ACCEPTANCE.md](./PHASE5_BUSINESS_ACCEPTANCE.md)。
 
 ## 6. Phase 2 结论与下一步
 

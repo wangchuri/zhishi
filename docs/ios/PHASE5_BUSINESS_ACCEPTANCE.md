@@ -1,0 +1,80 @@
+# Phase 5 验收记录：真实业务接口（English 复习 + KB）与 iOS 降级路径
+
+日期：2026-12-24
+CI：[iOS Real Backend Server PoC #51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)（成功）
+分支：`feat/ios-runtime-poc`，提交 `b2e3c4a`
+前置：[真实 backend/前端验收](./PHASE5_SERVER_ACCEPTANCE.md)（run 51579947506）
+
+## 1. 真实业务接口验证
+
+在真实 `src.main:app` 上（同源、带登录 Cookie）：
+
+### 1.1 English 生词本 / FSRS 复习
+
+| 步骤 | 接口 | 预期 |
+|---|---|---|
+| 创建自定义牌组 | `POST /api/v1/plugins/english/decks` `{"title":"iOS CI Deck"}` | 200 + `deck_id` |
+| 添加卡片 | `POST /api/v1/plugins/english/review/add` (`ios`) | 200 |
+| 取下一张 | `GET /api/v1/plugins/english/review/next?deck=...` | 200，`card.word == "ios"` |
+| 评分 | `POST /api/v1/plugins/english/review/grade` `{"rating":"good"}` | 200，返回 `next_due`（fsrs 排程） |
+| 查牌组 | `GET /api/v1/plugins/english/decks` | 自定义牌组 `total == 1` |
+
+- 这一步真实使用了 SQLite + FSRS + 插件存储；证明 English 复习主链路可运行在
+  iOS 内嵌 CPython 上。
+- 这是 API 层验证，不等同于英语页面 UI 全流程验收。
+
+### 1.2 知识库 / 检索降级（iOS FTS5）
+
+- `GET /api/v1/kb/collections` → 200，包含 `default-study`（默认学习区）；
+- `GET /api/v1/kb/documents?page=1&limit=5` → 200，`documents: []`；
+- 底层 `rag.chroma_store` 在 iOS 上明确选择 **FTS5 关键词检索**：
+  - 新 `_pick_mobile_store()`：Android 保持 ONNX→FTS5；iOS 记录 warning 后走 FTS5；
+  - 不使用 chromadb/fastembed/onnxruntime；不是静默删除，日志会明确写
+    “iOS 检索：ONNX/Chroma 尚未移植，退回 FTS5 关键词检索”；
+  - 语义检索待 iOS ONNX 原生桥接；Android 原行为不变。
+
+### 1.3 PDF 文本 / 图片降级
+
+- PDF 文本：iOS 复用 Android 的 `pdfminer.six` 纯 Python 分支
+  （`_parse_pdf_text_pdfminer`）；`inspect_pdf` / `is_pdf_scanned` 同样走该分支；
+- PDF 图片：`extract_pdf_images` 在 iOS 上明确返回 `{}` 并 warning：
+  “iOS PDF 图片提取尚未接入（PDFKit 桥接待做），本次跳过内嵌图片”；
+- 新增依赖：`pdfminer.six==20260107`、`pypdf==6.16.1`、`fsrs==6.3.4`（纯 Python）；
+- **注意**：PDF 图片能力尚未移植，不能把它当成已经支持；DOCX（lxml）仍未支持。
+
+### 1.4 单测
+
+`backend/tests/test_ios_paths.py` + `backend/tests/test_ios_native_fallbacks.py`
+（Windows 本地）：**6 passed**。
+
+- iOS 数据目录 / 前端目录；
+- iOS `rag` 选择 FTS5；
+- iOS PDF 用 pdfminer 提取文本、图片明确降级为空。
+
+## 1.5 实测数据（本轮 CI）
+
+- `/health`：`{"status":"ok","platform":"ios","python":"3.13.18","uptime_seconds":44.1,"routes":73}`；
+- English：新增 card `ios`；`review/next` 返回该卡；`grade` 返回 `next_due`；牌组 `total=1`；
+- KB：`collections` 含 `default-study`；`documents` 返回空列表 + `total`；
+- `ZHISHI_POC_WEBVIEW_LOADED` 出现在 App `runtime.log`；
+- 设备 ARM64 unsigned 编译成功。
+- 注意：本轮健康就绪时 uptime 44.1s（比上一轮 13.4s 更慢；启动耗时波动大，
+  需要专测/优化，不能把 150s 健康检查当作最终方案）。
+
+## 2. 仍未验证 / 不能宣称
+
+- ❌ 物理 ARM64 真机运行、签名/公证/App Store；
+- ❌ 真实 SSE/聊天/流式回答、云端登录、AI/OCR/ASR；
+- ❌ 真实业务文件上传（KB upload/解析）、PDF 图片、DOCX；
+- ❌ 语义检索（iOS ONNX 桥接未做）；
+- ❌ 插件市场/外部插件；`external.py` 当前只允许 android/desktop；
+- ❌ `_current_platform()` 仍默认 `desktop`，云端契约是否接受 `ios` 未核对；
+- ❌ 启动性能（13–38s）、后台/内存/WebView 重建；
+- ❌ 英语页面等真实 UI 的全流程点击验收（本轮是 API 层 + 首页加载）。
+
+## 3. 下一步
+
+1. 真实前端主流程自动化（English 复习、KB 导入）与真实业务上传；
+2. iOS ONNX 原生桥接 / PDFKit 图片 / DOCX lxml 方案；
+3. `_current_platform` 与云端契约；
+4. 启动耗时、后台生命周期、内存测量。

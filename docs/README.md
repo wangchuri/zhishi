@@ -143,4 +143,5 @@ docs/
 - [ios/PHASE3_ACCEPTANCE.md](./ios/PHASE3_ACCEPTANCE.md)：Phase 3 FastAPI / Pydantic v2 / 上传 / SSE / HTTPS 验收记录。
 - [ios/PHASE5_IMPORT_PROBE.md](./ios/PHASE5_IMPORT_PROBE.md)：Phase 5 真实 backend 导入探测与 iOS 依赖切片记录。
 - [ios/PHASE5_SERVER_ACCEPTANCE.md](./ios/PHASE5_SERVER_ACCEPTANCE.md)：Phase 5 真实 backend + 真实前端模拟器验收记录。
+- [ios/PHASE5_BUSINESS_ACCEPTANCE.md](./ios/PHASE5_BUSINESS_ACCEPTANCE.md)：Phase 5 真实业务 API（English/FSRS、KB FTS5）与 iOS 降级记录。
 - [ios/runtime-poc/README.md](../ios/runtime-poc/README.md)：Phase 2 PoC 与 CI 说明。
