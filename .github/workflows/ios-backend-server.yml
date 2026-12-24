@@ -367,7 +367,7 @@ jobs:
               fi
             fi
           done
-          grep -E 'ZHISHI_POC_LIFECYCLE|ZHISHI_POC_WEBVIEW_LOADED|ZHISHI_POC_WEBVIEW_LOAD_REQUESTED' /tmp/backend-runtime.log | tail -20 > /tmp/backend-lifecycle.txt || true
+          grep -E 'ZHISHI_POC_LIFECYCLE|ZHISHI_POC_WEBVIEW_LOADED|ZHISHI_POC_WEBVIEW_LOAD_REQUESTED|ZHISHI_POC_WEBVIEW_DID_|ZHISHI_POC_WEBVIEW_PREWARM' /tmp/backend-runtime.log | tail -30 > /tmp/backend-lifecycle.txt || true
           cat /tmp/backend-lifecycle.txt || true
           if [ "$RECOVERED" != "1" ]; then
             echo "ERROR: WebContent termination did not recover WKWebView" >&2

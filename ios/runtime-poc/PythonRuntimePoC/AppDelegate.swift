@@ -8,6 +8,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
     private var webView: WKWebView?
     private var statusLabel: UILabel?
     private var didLoadLocalPage = false
+    private var isPrewarming = false
+    private var realPageRequested = false
     private var appStartedAt = Date()
     private var healthStartedAt = Date()
 
@@ -46,8 +48,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         appStartedAt = Date()
         NSLog("ZHISHI_POC_START resource=%@", Bundle.main.resourcePath ?? "")
         registerLifecycleObservers()
+        startWebViewPrewarm()
         startPythonRuntime()
         return true
+    }
+
+    /// 在 Python/backend 启动期间预热 WKWebView 内容进程，避免真实 load 时再等 40s+。
+    /// 预热页不使用 127.0.0.1 主机，didFinish 时不会被误判为真实页面/已加载。
+    private func startWebViewPrewarm() {
+        guard let webView = webView else { return }
+        isPrewarming = true
+        let html = "<!doctype html><html><body style=\"margin:0;background:#faf9f8\"></body></html>"
+        webView.loadHTMLString(html, baseURL: nil)
+        NSLog("ZHISHI_POC_WEBVIEW_PREWARM_START elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
     }
 
     private func startPythonRuntime() {
@@ -110,6 +123,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
                     NSLog("ZHISHI_POC_HEALTH_READY attempt=\(attempt) elapsed_ms=%.0f", Date().timeIntervalSince(self.healthStartedAt) * 1000.0)
                     DispatchQueue.main.async {
                         self.statusLabel?.text = "本地后端已就绪，正在加载页面…"
+                        self.realPageRequested = true
                         NSLog("ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
                         self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
                     }
@@ -142,14 +156,28 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if !realPageRequested {
+            NSLog("ZHISHI_POC_WEBVIEW_PREWARM_DID_START elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
+            return
+        }
         NSLog("ZHISHI_POC_WEBVIEW_DID_START elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if !realPageRequested {
+            NSLog("ZHISHI_POC_WEBVIEW_PREWARM_DID_COMMIT elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
+            return
+        }
         NSLog("ZHISHI_POC_WEBVIEW_DID_COMMIT elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView.url?.host != "127.0.0.1" {
+            isPrewarming = false
+            NSLog("ZHISHI_POC_WEBVIEW_PREWARM_DONE elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
+            return
+        }
+        isPrewarming = false
         guard !didLoadLocalPage else { return }
         didLoadLocalPage = true
         statusLabel?.isHidden = true
@@ -236,6 +264,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
                 return
             }
             DispatchQueue.main.async {
+                self.realPageRequested = true
+                self.isPrewarming = false
+                NSLog("ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=%.0f (reload)", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
                 self.statusLabel?.isHidden = false
                 self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
             }
