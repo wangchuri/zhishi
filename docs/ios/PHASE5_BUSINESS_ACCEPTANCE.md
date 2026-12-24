@@ -1,8 +1,8 @@
 # Phase 5 验收记录：真实业务接口（English 复习 + KB）与 iOS 降级路径
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51615146761](https://github.com/wangchuri/zhishi/actions/runs/51615146761)（成功；含 TXT/PDF/DOCX 真实上传）
-前序：[#51589148548](https://github.com/wangchuri/zhishi/actions/runs/51589148548)（TXT/PDF）、[#51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)（English/KB）
+CI：[iOS Real Backend Server PoC #51618658072](https://github.com/wangchuri/zhishi/actions/runs/51618658072)（成功；含 TXT/PDF/DOCX/带图 PDF 真实上传）
+前序：[#51615146761](https://github.com/wangchuri/zhishi/actions/runs/51615146761)（DOCX）、[#51589148548](https://github.com/wangchuri/zhishi/actions/runs/51589148548)（TXT/PDF）、[#51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)（English/KB）
 分支：`feat/ios-runtime-poc`，提交 `b2e3c4a`
 前置：[真实 backend/前端验收](./PHASE5_SERVER_ACCEPTANCE.md)（run 51579947506）
 
@@ -34,23 +34,24 @@ CI：[iOS Real Backend Server PoC #51615146761](https://github.com/wangchuri/zhi
     “iOS 检索：ONNX/Chroma 尚未移植，退回 FTS5 关键词检索”；
   - 语义检索待 iOS ONNX 原生桥接；Android 原行为不变。
 
-### 1.3 PDF 文本 / 图片降级
+### 1.3 PDF 文本 / 图片（iOS 降级）
 
-- PDF 文本：iOS 复用 Android 的 `pdfminer.six` 纯 Python 分支
-  （`_parse_pdf_text_pdfminer`）；`inspect_pdf` / `is_pdf_scanned` 同样走该分支；
-- PDF 图片：`extract_pdf_images` 在 iOS 上明确返回 `{}` 并 warning：
-  “iOS PDF 图片提取尚未接入（PDFKit 桥接待做），本次跳过内嵌图片”；
-- 新增依赖：`pdfminer.six==20260107`、`pypdf==6.16.1`、`fsrs==6.3.4`（纯 Python）；
-- **注意**：PDF 图片能力尚未移植；DOCX 完整排版/图片（lxml/python-docx）仍未支持，纯文本已走 stdlib 降级（见 1.7）。
+- PDF 文本：iOS 复用 Android 的 `pdfminer.six` 纯 Python 分支（`_parse_pdf_text_pdfminer`）；`inspect_pdf` / `is_pdf_scanned` 同样走该分支；
+- PDF 图片：新增 `pypdf` 纯 Python 提取（`_extract_pdf_images_ios`），不再直接返回空：
+  - 支持 DCTDecode(JPEG) 与 8-bit Gray/RGB/CMYK（Flate/无滤镜）原始像素，PNG 由纯 Python zlib 编码；
+  - 不支持 JPX/JBIG2/Indexed/非 8-bit 等，会 warning 并计数；`y` 坐标固定 0.0（与 Android 一致）；无 alpha/色彩管理；
+  - **不是 PDFKit 桥**，也不支持所有 PDF 编码；不能宣称完整 PDF 图片等价；
+- 依赖：`pdfminer.six==20260107`、`pypdf==6.16.1`、`fsrs==6.3.4`（纯 Python）；
+- DOCX 完整排版/图片（lxml/python-docx）未支持，纯文本走 stdlib 降级（见 1.7）。
 
 ### 1.4 单测
 
-`backend/tests/test_ios_paths.py` + `backend/tests/test_ios_native_fallbacks.py`
-（Windows 本地）：**6 passed**。
+`backend/tests/test_ios_paths.py` + `backend/tests/test_ios_native_fallbacks.py`（Windows 本地）：**8 passed**。
 
 - iOS 数据目录 / 前端目录；
 - iOS `rag` 选择 FTS5；
-- iOS PDF 用 pdfminer 提取文本、图片明确降级为空。
+- iOS PDF 用 pdfminer 提取文本、PDF 图片走 pypdf 提取（JPEG/PNG 可解码）；
+- iOS DOCX stdlib fallback（含 Markdown 表格）。
 
 ## 1.5 实测数据（本轮 CI）
 
@@ -74,7 +75,7 @@ CI：[iOS Real Backend Server PoC #51615146761](https://github.com/wangchuri/zhi
 | `fixtures/ios-paper.pdf`（1171 字节，2 行文本） | 上传 → 200，初始 `processing`；轮询 `segments` 到 `segment_status=completed`、`total=1`；`content` 完整包含两行文本（pdfminer 分支），`pdf_page_count=1`、`has_raw_file=true` |
 
 - 这一步真实使用了文件上传、PDF 文本提取、文档分段、SQLite 持久化与 FTS5 检索降级路径；
-- PDF 内嵌图片仍按 iOS 降级规则跳过（本 fixture 无图）；DOCX 文本降级见 1.7；
+- PDF 内嵌图片：`ios-paper.pdf` 无图；带图 PDF 的 pypdf 提取见 1.8；
 - `/health` 本轮 `uptime_seconds=34.8`；设备 ARM64 编译通过。
 
 ## 1.7 iOS DOCX 文本降级与真实上传（run 51615146761）
@@ -94,13 +95,30 @@ iOS 没有 `lxml`/`python-docx` Wheel；新增 **stdlib DOCX 文本降级**，�
     - 段 2：`## Table sample` + `| Name | Value |` / `| --- | --- |` / `| platform | ios |`；
   - `/content` 完整返回同上 markdown，`has_raw_file=true`、`preview_mode=docx`；
 - iOS 未打包 `lxml`/`python-docx`；仍不建议把 DOCX 复杂排版/图片视为已支持；
-- 单测：`test_ios_paths.py` + `test_ios_native_fallbacks.py` = **7 passed**（新增 DOCX stdlib fallback 测试）。
+- 单测：`test_ios_paths.py` + `test_ios_native_fallbacks.py` = **8 passed**（新增 DOCX stdlib fallback 测试）。
+
+## 1.8 带图 PDF：pypdf 纯 Python 提取与真实上传（run 51618658072）
+
+- 新增 `_extract_pdf_images_ios`：`pypdf` 遍历页 `/Resources /XObject` 的 `/Image`；
+  - `/DCTDecode` 直接取 JPEG 字节；
+  - 8-bit Gray/RGB/CMYK 经 `get_data()` + 纯 Python zlib/PNG 编码；
+  - 不支持编码/色彩模式 warning 并计数，不静默；
+  - 返回 `{page: [{data, ext, width, height, y:0.0}]}`，复用 `_persist_pdf_images`；
+- 真实上传 `fixtures/ios-image.pdf`（34KB，含 3 行文本 + 1 张 JPEG + 1 张 PNG）：
+  - `POST /api/v1/kb/upload` → 200；
+  - `/segments` → completed，`total=1`，正文含：
+    `![](images/image_ios-image-pdf-001-1-*.jpg)` 与 `![](images/image_ios-image-pdf-001-2-*.png)`；
+  - `GET /documents/{id}/images` → 200，2 张图（jpg + png），page_num=1；
+  - 按 `url_path` 下载第一张 → 200（JPEG 文件字节）；
+- 注意：仍未接入 PDFKit；JPX/JBIG2/Indexed/非 8-bit、alpha、色彩管理、y 坐标不支持/降级；
+  文本 + 图片顺序在原页末尾追加（与 Android/桌面行为一致）。
+
 
 ## 2. 仍未验证 / 不能宣称
 
 - ❌ 物理 ARM64 真机运行、签名/公证/App Store；
 - ❌ 真实 SSE/聊天/流式回答、云端登录、AI/OCR/ASR；
-- ❌ 真实业务文件上传中的复杂格式：PDF 图片、DOCX 图片/复杂排版（DOCX 文本已用 stdlib 降级并通过上传）；
+- ❌ PDF 图片只支持 pypdf 可解码的编码（JPX/JBIG2/Indexed/非 8-bit 会跳过，y=0 无版面定位）；DOCX 图片/复杂排版仍未支持；
 - ❌ 语义检索（iOS ONNX 桥接未做）；
 - ❌ 插件市场/外部插件；`external.py` 当前只允许 android/desktop；
 - ❌ `_current_platform()` 仍默认 `desktop`，云端契约是否接受 `ios` 未核对；
