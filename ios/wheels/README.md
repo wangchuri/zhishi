@@ -1,31 +1,43 @@
-# iOS 原生 Wheel 构建（Phase 3C 实验）
+# iOS 原生 Wheel 构建（Phase 3C）
 
-## 目标
+## 结果（2026-12-24）
 
-验证 `pydantic-core` 能否在 GitHub Actions macOS runner 上用 cibuildwheel 4.4.0
-交叉编译为 iOS wheel；这是 Phase 3 FastAPI 的首要阻塞项。
+`pydantic-core 2.50.5` 已在 GitHub Actions macOS runner 上通过 cibuildwheel 4.4.0
+交叉编译为 iOS wheel，成功产出 cp313 的模拟器与真机两个 wheel：
 
-## 自建实验
+| slice | wheel | SHA256 |
+|---|---|---|
+| x86_64 simulator | `pydantic_core-2.50.5-cp313-cp313-ios_15_0_x86_64_iphonesimulator.whl` | `fd951a2278359c6d304098c6b47c71639b857a2fdb616a5665ec537360ccfb42` |
+| arm64 device | `pydantic_core-2.50.5-cp313-cp313-ios_15_0_arm64_iphoneos.whl` | `54588149e4881a64c7310e440411c76a7a661ff9ab5659245e51535c483adf41` |
 
-工作流：`.github/workflows/ios-wheels.yml`
+CI：[iOS Python Wheels #51542624286](https://github.com/wangchuri/zhishi/actions/runs/51542624286)
+（成功；2 wheels produced in 23 minutes）
 
-- 固定 `pydantic-core==2.50.5` sdist + SHA256。
-- `cibuildwheel==4.4.0`，`--platform ios`。
-- 当前构建目标：`cp313-ios_arm64_iphoneos`（真机）+
-  `cp313-ios_x86_64_iphonesimulator`（Intel 模拟器）。
-- 依赖 Rust（`rustup`、`cargo`、`rustc`），通过 `xbuild-tools` 暴露给
-  cibuildwheel 的隔离交叉构建环境。
-- 仅构建 wheel，不执行 cibuildwheel 测试；随后在 FastAPI PoC 中验证导入和运行。
+- 构建环境：`macos-15-intel`，Xcode 16.4 / iOS SDK 18.5，Rust 1.100.1，
+  CPython 3.13.18（cibuildwheel iOS cross venv），`IPHONEOS_DEPLOYMENT_TARGET=15.0`。
+- 构建配置：`cibuildwheel==4.4.0 --platform ios`，`CIBW_ARCHS_IOS="arm64_iphoneos x86_64_iphonesimulator"`，
+  `xbuild-tools = cargo rustc rustup`，`build` frontend + maturin。
+- wheel 已复制到 [`prebuilt/`](./prebuilt/) 供 Phase 3 FastAPI CI 使用；
+  `ios/runtime-poc/scripts/prepare_fastapi_deps.sh` 会校验上表 SHA256。
+- 重新生成：手动触发 `.github/workflows/ios-wheels.yml`，下载 artifact 后替换 `prebuilt/`。
+- `ios_15_0` tag 与 App 的 iOS 15.0 deployment target 一致。
 
-## 备选（已核对存在）
+## 构建中遇到的实际问题
+
+- `rustup target add aarch64-apple-ios-simulator` 在 Rust 1.100.1 上报
+  “stable-x86_64-apple-darwin does not support target”；当前 CI 只需要
+  `aarch64-apple-ios` + `x86_64-apple-ios`，移除后构建通过。
+  Apple Silicon 模拟器需要另行验证（可能需要升级/切换 Rust target）。
+- 单次两个 arch 的 release 构建约 23 分钟（LTO release）；不要在普通文档改动时触发。
+
+## 早期备选路线（保留记录）
 
 PySwift / BeeWare mobile wheel index 提供 `pydantic_core 2.46.4` 的 iOS
-cp313 wheel（arm64 device / arm64 simulator / x86_64 simulator），可匹配
-`pydantic==2.13.4`。若自建 2.50.5 失败，Phase 3 FastAPI PoC 可先使用该
-wheel（需固定 SHA256）验证 FastAPI 栈，同时保留自建路线作为长期方案。
+cp313 wheel，对应 `pydantic==2.13.4`；在自建 wheel 完成前，Phase 3 曾用该
+组合跑通 FastAPI 栈（CI #51542264084）。现在 FastAPI PoC 已切到自建
+2.50.5 + pydantic 2.14.4，与桌面/backend 版本对齐；不再依赖第三方 wheel。
 
 ## 约束
 
 - 不得把 macOS / Linux / Android 的二进制扩展改后缀放入 iOS。
-- 自建 wheel 必须记录 cibuildwheel / Rust / Xcode / SDK 版本。
-- 使用第三方 wheel 时必须记录来源、版本、SHA256 与审核结论。
+- 自建 wheel 必须记录 cibuildwheel / Rust / Xcode / SDK 版本与 SHA256。

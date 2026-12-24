@@ -7,6 +7,7 @@ on:
       - "ios/runtime-poc/fastapi_app/**"
       - "ios/runtime-poc/fastapi_requirements_ios.txt"
       - "ios/runtime-poc/fastapi_app_packages/**"
+      - "ios/wheels/prebuilt/**"
       - "ios/runtime-poc/scripts/prepare_fastapi_deps.sh"
       - "ios/runtime-poc/scripts/prepare.sh"
       - "ios/runtime-poc/project.yml"
@@ -110,8 +111,8 @@ jobs:
           h = json.load(open('/tmp/fastapi-health.json'))
           assert h.get('status') == 'ok', h
           assert h.get('framework') == 'fastapi', h
-          assert h.get('pydantic_core') == '2.46.4', h
-          assert h.get('pydantic') == '2.13.4', h
+          assert h.get('pydantic_core') == '2.50.5', h
+          assert h.get('pydantic') == '2.14.4', h
           print('health asserts ok:', h['python'], h['fastapi'], h['pydantic'], h['pydantic_core'])
           PY
 

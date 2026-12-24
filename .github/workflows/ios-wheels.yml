@@ -6,9 +6,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "ios/wheels/**"
       - ".github/workflows/ios-wheels.yml"
-      - "docs/ios/**"
 
 permissions:
   contents: read
