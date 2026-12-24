@@ -1,0 +1,89 @@
+# Phase 7：启动性能与生命周期（第一轮）
+
+日期：2026-12-24
+CI：[iOS Real Backend Server PoC #51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)（成功）
+分支：`feat/ios-runtime-poc`，提交 `c091bca`
+
+> 这是 Phase 7 的第一轮：加入计时、bytecode 预编译与生命周期 handler。
+> **生命周期事件尚未在模拟器/真机上实际触发验证；内存、后台保活、WebView 内存未测量。**
+
+## 1. 启动计时（新增）
+
+- `ios_server.py` 的 `/health` 增加 `boot_ms`：
+  - `env`：准备数据/config 的耗时；
+  - `backend_import`：`from src.main import app` 的耗时；
+  - `to_first_health`：从模块启动到第一次 `/health`。
+- `PythonRuntime` 输出：
+  - `Python initialized ... (+ms)`；
+  - `Importing ios_server (+ms)`；
+  - `start_in_thread returned (+ms)`。
+- `AppDelegate` 输出：
+  - `ZHISHI_POC_HEALTH_READY attempt=N elapsed_ms=...`；
+  - `ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=...`。
+
+### 实测（本轮，iPhone 16 Pro / iOS 18.5 模拟器，Debug）
+
+```json
+{"status":"ok","platform":"ios","python":"3.13.18","uptime_seconds":27.3,
+ "routes":73,
+ "boot_ms":{"env":3.3,"backend_import":19937.6,"to_first_health":22444.1}}
+```
+
+```text
+Python initialized (+71 ms)
+Importing ios_server (+73 ms)
+start_in_thread returned (+21887 ms)
+ZHISHI_POC_HEALTH_READY attempt=46 elapsed_ms=24421
+ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=58975
+```
+
+观察：
+
+- 主要耗时在 **backend import**（约 20s）；env 只占 3.3ms；uvicorn worker 启动/第一次健康约 1–2.5s。
+- 首次真实前端在 WKWebView 内加载完成（`didFinish`）约 **59s**；从 backend ready 到
+  page loaded 约 34s，明显比 health 更慢，需要单独拆分（首屏 JS/字体/接口/WebView 启动）。
+- 与上一轮相比：`/health` uptime 34.8s → 27.3s；上一轮 `backend_import` 无单独计时
+  （import probe 曾测 27.2s）。**不是严格 A/B 基准**（runner/缓存/模拟器状态不同），
+  只能作为趋势参考。
+
+## 2. 已尝试的优化：预编译 `.pyc`
+
+CI 在构建前新增：
+
+```bash
+python3 -m compileall -q -f --invalidation-mode unchecked-hash ios/runtime-poc/fastapi_app
+```
+
+- 用相同 CPython 3.13 主机预编译 backend/frontend-server 源码为 `.pyc`；
+- `unchecked-hash` 避免 Xcode 复制 bundle 后 mtime 变化导致 pyc 失效；
+- 本轮 `backend_import` 19.9s（上一轮 import probe 27.2s），方向上更快，
+  但需要固定环境做 A/B 基准后才能确认收益。
+- 未预编译 Python 标准库；仍需评估（或使用 Python-Apple-support 自带优化）。
+
+## 3. 生命周期处理（代码已加，事件未实测）
+
+`AppDelegate.swift` 新增：
+
+- `didEnterBackground`：记录 `ZHISHI_POC_LIFECYCLE background`；不假设后台永久运行；
+- `willEnterForeground`：记录 `foreground`；仅在必要时重新健康检查/加载页面；
+- `didReceiveMemoryWarning`：记录 `memory_warning`，不静默忽略；
+- `webViewWebContentProcessDidTerminate`：记录 `webcontent_terminated`，
+  重置页面状态并重新健康检查后重载 WKWebView；
+- `PythonRuntime` 单例 + `started` 标记保证：重复进入前台/重载页面
+  **不会再次初始化解释器或启动第二个服务器**；
+- 健康检查等待保持 150s 上限。
+
+**本轮 CI 只验证了代码编译与正常启动**；没有触发后台/前台/内存警告/WebView 终止事件，
+因此这些处理路径尚未得到运行时证据。
+
+## 4. 仍未验证 / 下一步
+
+- ❌ 内存：Python 进程 RSS、峰值、WebView 内容进程内存、PDF 解析/模型推理峰值；
+- ❌ 冷启动与 backend import 的稳定 A/B 基准；Release 构建对比；
+- ❌ 前端从 backend ready 到 `didFinish` 的 34s 拆解与优化；
+- ❌ 后台/前台、内存警告、WKWebView 内容进程终止的实际触发验证；
+- ❌ 真机性能、Xcode Instruments、SSE 长连接稳定性、HTTP 延迟；
+- ❌ 模型推理（ONNX/ASR）本身仍未接入 iOS。
+
+下一步：在 backend 增加 `resource.getrusage`/mach 内存采样；用 Release 构建和固定
+缓存做启动 A/B；拆分前端首屏；再用 `simctl`/XCTest 或真机触发生命周期事件。
