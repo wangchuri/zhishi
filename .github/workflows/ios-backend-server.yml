@@ -351,6 +351,42 @@ jobs:
           assert 'This DOCX fixture verifies' in d.get('content',''), d
           print('docx upload content ok (iOS stdlib fallback)')
           PY
+          echo "--- real upload: PDF with embedded images (pypdf fallback) ---"
+          curl -fsS --max-time 60 -b /tmp/backend-cookies.txt \
+            -F 'file=@fixtures/ios-image.pdf;type=application/pdf' -F 'collection_id=default-study' \
+            http://127.0.0.1:17777/api/v1/kb/upload > /tmp/backend-upload-imagepdf.json
+          cat /tmp/backend-upload-imagepdf.json; echo
+          IMG_ID=$(python3 -c 'import json; print(json.load(open("/tmp/backend-upload-imagepdf.json")).get("document_id",""))')
+          test -n "$IMG_ID"
+          IMG_OK=0
+          for i in $(seq 1 45); do
+            curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+              "http://127.0.0.1:17777/api/v1/kb/documents/$IMG_ID/segments" > /tmp/backend-imagepdf-segments.json 2>/dev/null || true
+            if python3 -c "import json; d=json.load(open('/tmp/backend-imagepdf-segments.json')); s=json.dumps(d,ensure_ascii=False); raise SystemExit(0 if d.get('segment_status')=='completed' and 'image_ios-image-pdf' in s and '![](images/' in s else 1)" 2>/dev/null; then
+              IMG_OK=1; break
+            fi
+            sleep 1
+          done
+          cat /tmp/backend-imagepdf-segments.json; echo
+          test "$IMG_OK" = "1"
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/kb/documents/$IMG_ID/images" > /tmp/backend-imagepdf-images.json
+          cat /tmp/backend-imagepdf-images.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-imagepdf-images.json'))
+          imgs=d.get('images',[])
+          assert len(imgs) == 2, d
+          names=[x.get('file_name','') for x in imgs]
+          assert any(n.endswith('.jpeg') or n.endswith('.jpg') for n in names), names
+          assert any(n.endswith('.png') for n in names), names
+          print('image pdf: 2 images registered')
+          PY
+          IMG_URL=$(python3 -c 'import json; print(json.load(open("/tmp/backend-imagepdf-images.json"))["images"][0].get("url_path",""))')
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt "http://127.0.0.1:17777$IMG_URL" -o /tmp/backend-imagepdf-first.bin
+          test -s /tmp/backend-imagepdf-first.bin
+          echo "image pdf ok: $IMG_ID -> $IMG_URL"
+
           echo "docx upload ok: $DOCX_ID"
 
           echo "uploads ok: txt=$TXT_ID pdf=$PDF_ID"
@@ -531,6 +567,9 @@ jobs:
             /tmp/backend-upload-docx.json
             /tmp/backend-docx-segments.json
             /tmp/backend-docx-content.json
+            /tmp/backend-upload-imagepdf.json
+            /tmp/backend-imagepdf-segments.json
+            /tmp/backend-imagepdf-images.json
             /tmp/backend-runtime.log
             /tmp/backend-health-after.json
             /tmp/backend-memory.txt

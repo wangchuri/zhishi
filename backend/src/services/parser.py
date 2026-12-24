@@ -436,6 +436,172 @@ def inspect_pdf(content: bytes) -> PdfInspection:
     return PdfInspection(combined, pages, is_scanned, needs, reason, sparse, sparse_reason)
 
 
+def _png_chunk(tag: bytes, payload: bytes) -> bytes:
+    import struct
+    import zlib
+
+    return (
+        struct.pack(">I", len(payload))
+        + tag
+        + payload
+        + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    )
+
+
+def _encode_png_8bit(width: int, height: int, components: int, data: bytes) -> bytes | None:
+    """把 PDF 的 8-bit Gray/RGB 原始像素编码为 PNG（纯 Python，无 Pillow）。"""
+    import struct
+    import zlib
+
+    if components == 4:
+        # CMYK -> RGB 的简单降级；不做色彩管理。
+        rgb = bytearray(width * height * 3)
+        for i in range(width * height):
+            c, m, y, k = data[i * 4 : i * 4 + 4]
+            rgb[i * 3] = 255 - min(255, c + k)
+            rgb[i * 3 + 1] = 255 - min(255, m + k)
+            rgb[i * 3 + 2] = 255 - min(255, y + k)
+        data = bytes(rgb)
+        components = 3
+    if components not in (1, 3):
+        return None
+    stride = width * components
+    if len(data) < stride * height:
+        return None
+    raw = b"".join(b"\x00" + data[y * stride : (y + 1) * stride] for y in range(height))
+    color_type = 0 if components == 1 else 2
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(raw, 6))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def _pdf_image_components(obj) -> int:
+    """从 /ColorSpace 推断 8-bit 图像的通道数；不支持则 0。"""
+    cs = obj.get("/ColorSpace")
+    if hasattr(cs, "get_object"):
+        cs = cs.get_object()
+    if isinstance(cs, list) and cs:
+        kind = str(cs[0])
+        if kind == "/ICCBased" and len(cs) > 1:
+            prof = cs[1]
+            prof = prof.get_object() if hasattr(prof, "get_object") else prof
+            try:
+                return int(prof.get("/N") or 0)
+            except Exception:  # noqa: BLE001
+                return 0
+        if kind == "/DeviceRGB":
+            return 3
+        if kind == "/DeviceGray":
+            return 1
+        if kind == "/DeviceCMYK":
+            return 4
+        return 0
+    text = str(cs)
+    if text == "/DeviceRGB":
+        return 3
+    if text == "/DeviceGray":
+        return 1
+    if text == "/DeviceCMYK":
+        return 4
+    return 0
+
+
+def _extract_pdf_images_ios(content: bytes, *, min_size: int = 32) -> dict[int, list[dict]]:
+    """iOS PDF 内嵌图片：pypdf 纯 Python 提取（不经 PDFKit / Pillow）。
+
+    支持 DCTDecode(JPEG) 与 8-bit Gray/RGB/CMYK(Flate/无滤镜) 的原始像素，
+    输出与桌面/Android 相同结构 ``{page: [{data, ext, width, height, y}]}``。
+    y 坐标无法从 pypdf 稳定取得，固定 0.0（与 Android 一致）。
+    不支持 JPX/JBIG2/Indexed/其它色彩模式或 1/2/4-bit；会 warning 而不是静默丢。
+    """
+    from io import BytesIO
+
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(BytesIO(content))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("iOS PDF 图片：pypdf 无法打开 PDF（%s），本次跳过内嵌图片", exc)
+        return {}
+
+    out: dict[int, list[dict]] = {}
+    unsupported = 0
+    failed = 0
+    extracted = 0
+    for page_no, page in enumerate(reader.pages, 1):
+        try:
+            resources = page.get("/Resources")
+            resources = resources.get_object() if resources is not None and hasattr(resources, "get_object") else resources
+            xobjects = resources.get("/XObject") if resources else None
+            xobjects = xobjects.get_object() if xobjects is not None and hasattr(xobjects, "get_object") else xobjects
+        except Exception:  # noqa: BLE001
+            xobjects = None
+        if not xobjects:
+            continue
+        items: list[dict] = []
+        for _name, ref in xobjects.items():
+            try:
+                obj = ref.get_object() if hasattr(ref, "get_object") else ref
+                if str(obj.get("/Subtype")) != "/Image":
+                    continue
+                width = int(obj.get("/Width") or 0)
+                height = int(obj.get("/Height") or 0)
+                if width < min_size or height < min_size:
+                    continue
+                bits = int(obj.get("/BitsPerComponent") or 8)
+                flt = obj.get("/Filter")
+                if hasattr(flt, "get_object"):
+                    flt = flt.get_object()
+                filters = [str(x) for x in (flt if isinstance(flt, list) else [flt] if flt is not None else [])]
+                data: bytes | None = None
+                ext = "png"
+                if "/DCTDecode" in filters:
+                    data = obj.get_data()
+                    if not data.startswith(b"\xff\xd8"):
+                        failed += 1
+                        continue
+                    ext = "jpg"
+                elif "/JPXDecode" in filters or "/JBIG2Decode" in filters:
+                    unsupported += 1
+                    continue
+                else:
+                    if bits != 8:
+                        unsupported += 1
+                        continue
+                    comps = _pdf_image_components(obj)
+                    if comps == 0:
+                        unsupported += 1
+                        continue
+                    raw = obj.get_data()
+                    data = _encode_png_8bit(width, height, comps, raw)
+                    if data is None:
+                        if comps not in (1, 3, 4):
+                            unsupported += 1
+                        else:
+                            failed += 1
+                        continue
+                items.append({"data": data, "ext": ext, "width": width, "height": height, "y": 0.0})
+                extracted += 1
+            except Exception:  # noqa: BLE001 - 单张坏图不影响整页
+                failed += 1
+                continue
+        if items:
+            out[page_no] = items
+    if unsupported or failed:
+        logger.warning(
+            "iOS PDF 图片：pypdf 提取 %d 张，跳过 %d 张不支持的编码/色彩模式、%d 张失败"
+            "（未使用 PDFKit；JPX/JBIG2/Indexed/非 8-bit 等不支持）",
+            extracted, unsupported, failed,
+        )
+    elif extracted:
+        logger.info("iOS PDF 图片：pypdf 纯 Python 提取 %d 张（未使用 PDFKit，y=0）", extracted)
+    return out
+
+
 def extract_pdf_images(content: bytes, *, min_size: int = 32) -> dict[int, list[dict]]:
     """提取 PDF 内嵌图片：``{页码(1 基): [{data, ext, width, height, y}]}``。
 
@@ -457,10 +623,7 @@ def extract_pdf_images(content: bytes, *, min_size: int = 32) -> dict[int, list[
         # （实测 480 页的书：PyMuPDF 168 张，pdfminer 0 张）。走 PDFBox。
         return _extract_pdf_images_android(content, min_size=min_size)
     if is_ios():
-        # iOS 尚未接入 PDFKit 图片提取；文本提取仍由 pdfminer 完成。
-        # 明确记录降级，不能把「没有图片」误当成 PDF 本来就没有图。
-        logger.warning("iOS PDF 图片提取尚未接入（PDFKit 桥接待做），本次跳过内嵌图片")
-        return {}
+        return _extract_pdf_images_ios(content, min_size=min_size)
 
     import fitz
 

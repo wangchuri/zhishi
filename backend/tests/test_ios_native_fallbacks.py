@@ -60,3 +60,33 @@ def test_ios_docx_uses_stdlib_fallback(monkeypatch, tmp_path):
     assert "| Name | Value |" in md
     # table rows stay adjacent so markdown renders as one table
     assert "| --- | --- |\n| platform | ios |" in md
+
+
+def test_ios_pdf_images_pypdf_fallback(monkeypatch, tmp_path):
+    monkeypatch.setenv("ZHISHI_IOS", "1")
+    monkeypatch.setenv("ZHISHI_IOS_DATA", str(tmp_path))
+    monkeypatch.delenv("ZHISHI_ANDROID", raising=False)
+    import io
+
+    import fitz
+    from PIL import Image
+
+    jpg = io.BytesIO()
+    Image.new("RGB", (120, 80), (220, 40, 40)).save(jpg, format="JPEG")
+    png = io.BytesIO()
+    Image.new("RGB", (120, 80), (30, 90, 220)).save(png, format="PNG")
+    doc = fitz.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_image(fitz.Rect(20, 20, 140, 100), stream=jpg.getvalue())
+    page.insert_image(fitz.Rect(180, 20, 300, 100), stream=png.getvalue())
+    content = doc.tobytes()
+    doc.close()
+
+    images = parser.extract_pdf_images(content)
+    assert set(images) == {1}
+    assert {it["ext"] for it in images[1]} == {"jpg", "png"}
+    for it in images[1]:
+        assert it["width"] == 120 and it["height"] == 80 and it["y"] == 0.0
+        im = Image.open(io.BytesIO(it["data"]))
+        im.load()
+        assert im.size == (120, 80)
