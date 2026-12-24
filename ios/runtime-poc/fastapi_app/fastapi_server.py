@@ -205,6 +205,15 @@ async def upload(file: UploadFile = File(...)) -> JSONResponse:
     )
 
 
+@app.get("/api/backend-import")
+def backend_import() -> JSONResponse:
+    """Phase 5 probe: load the real backend import chain inside iOS CPython."""
+    from backend_probe import probe
+
+    result = probe()
+    return JSONResponse(status_code=200 if result.get("ok") else 500, content=result)
+
+
 @app.get("/api/sse")
 async def sse() -> StreamingResponse:
     async def events():

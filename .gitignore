@@ -187,3 +187,9 @@ ios/runtime-poc/PythonRuntimePoC.xcodeproj/
 ios/runtime-poc/fastapi_app_packages/ios-*/
 ios/runtime-poc/fastapi_app/__pycache__/
 ios/wheels/out/
+
+# Generated Phase 5 backend probe copies inside the PoC app
+ios/runtime-poc/fastapi_app/src/
+ios/runtime-poc/fastapi_app/prompts/
+ios/runtime-poc/fastapi_app/skills/
+ios/runtime-poc/fastapi_app/official_plugins/

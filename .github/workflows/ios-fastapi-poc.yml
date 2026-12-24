@@ -9,6 +9,9 @@ on:
       - "ios/runtime-poc/fastapi_app_packages/**"
       - "ios/wheels/prebuilt/**"
       - "ios/runtime-poc/scripts/prepare_fastapi_deps.sh"
+      - "ios/runtime-poc/scripts/prepare_backend_deps.py"
+      - "ios/runtime-poc/backend_requirements_ios.txt"
+      - "ios/wheels/native_lock.json"
       - "ios/runtime-poc/scripts/prepare.sh"
       - "ios/runtime-poc/project.yml"
       - "ios/runtime-poc/PythonRuntimePoC/**"
@@ -47,8 +50,8 @@ jobs:
       - name: Prepare pinned Python.xcframework and Xcode project
         run: bash ios/runtime-poc/scripts/prepare.sh
 
-      - name: Prepare FastAPI iOS dependency slices
-        run: bash ios/runtime-poc/scripts/prepare_fastapi_deps.sh
+      - name: Prepare FastAPI + backend iOS dependency slices
+        run: python3 ios/runtime-poc/scripts/prepare_backend_deps.py
 
       - name: Build FastAPIPoC simulator app
         run: |
@@ -126,6 +129,24 @@ jobs:
           if bad:
               print('module checks failed:', bad, file=sys.stderr); sys.exit(1)
           print('all module checks ok')
+          PY
+
+          echo "--- real backend import probe ---"
+          CODE=$(curl -sS --max-time 90 -o /tmp/fastapi-backend.json -w '%{http_code}' \
+            http://127.0.0.1:17777/api/backend-import || true)
+          echo "HTTP $CODE"; cat /tmp/fastapi-backend.json; echo
+          python3 - <<'PY'
+          import json, sys
+          d = json.load(open('/tmp/fastapi-backend.json'))
+          if not d.get('ok'):
+              print('backend import failed:', d.get('error'), file=sys.stderr)
+              print(d.get('traceback', ''), file=sys.stderr)
+              sys.exit(1)
+          assert d.get('is_ios') is True, d
+          assert d.get('routes', 0) >= 50, d
+          assert '/Application Support/' in d.get('runtime_dir', ''), d
+          assert d.get('frontend_dist_dir', '').endswith('/web'), d
+          print('backend import ok:', d.get('routes'), 'routes; sqlalchemy', d.get('sqlalchemy'), 'numpy', d.get('numpy'))
           PY
 
           echo "--- GET/POST/JSON ---"
@@ -235,6 +256,7 @@ jobs:
             /tmp/ios-build-fastapi-device.log
             /tmp/fastapi-health.json
             /tmp/fastapi-modules.json
+            /tmp/fastapi-backend.json
             /tmp/fastapi-echo.json
             /tmp/fastapi-invalid.json
             /tmp/fastapi-upload.json

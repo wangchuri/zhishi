@@ -3,6 +3,7 @@
 - 开发：backend/ 与仓库根目录
 - PyInstaller 冻结：只读资源在 sys._MEIPASS，可写数据在 exe 同目录
 - Android（Chaquopy）：Python 代码和前端产物都在 APK 的 python/ 目录里
+- iOS（Python-Apple-support）：Python/前端/Prompts 在 App Bundle；可写数据在 Application Support
 """
 
 from __future__ import annotations
@@ -15,6 +16,20 @@ from pathlib import Path
 def is_android() -> bool:
     """Chaquopy 里 sys.platform 是 linux，靠环境变量认（server.py 启动时设）。"""
     return os.environ.get("ZHISHI_ANDROID") == "1"
+
+
+def is_ios() -> bool:
+    """iOS（Python-Apple-support 内嵌 CPython）：优先读 ZHISHI_IOS=1。
+
+    官方 iOS 构建的 sys.platform 是 "ios"；同时兼容环境变量，
+    便于在没有真机的情况下对路径逻辑做测试。
+    """
+    return os.environ.get("ZHISHI_IOS") == "1" or sys.platform == "ios"
+
+
+def is_mobile() -> bool:
+    """Android Chaquopy 或 iOS 内嵌运行时；两者都不写 App Bundle。"""
+    return is_android() or is_ios()
 
 
 def is_frozen() -> bool:
@@ -36,6 +51,10 @@ def runtime_dir() -> Path:
     if is_android():
         # Chaquopy：Python 代码在只读的 AssetFinder 里，可写目录用环境变量传进来
         return Path(os.environ.get("ZHISHI_ANDROID_DATA") or os.path.expanduser("~"))
+    if is_ios():
+        # iOS：App Bundle 是只读的；数据库/资料/模型/配置必须在 Application Support。
+        # 具体路径由 PythonRuntime 启动时写入 ZHISHI_IOS_DATA。
+        return Path(os.environ.get("ZHISHI_IOS_DATA") or os.path.expanduser("~"))
     # 仓库根目录
     return resource_dir().parent
 
@@ -48,8 +67,9 @@ def backend_dir() -> Path:
 def frontend_dist_dir() -> Path:
     if is_frozen():
         return resource_dir() / "frontend_dist"
-    if is_android():
-        # 前端产物由 CI 复制到 python/web/，和 Python 代码同一个包
+    if is_android() or is_ios():
+        # 前端产物由构建复制到只读资源根的 web/，与 Python 代码同包；
+        # 不允许前端从 App Bundle 外运行（iOS 没有可写的 frontend/dist）。
         return resource_dir() / "web"
     return runtime_dir() / "frontend" / "dist"
 
