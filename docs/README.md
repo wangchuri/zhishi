@@ -133,3 +133,10 @@ docs/
 3. 新文档至少在本索引里登记一行。
 4. 被替代的整篇文档直接删除（Git 历史可查）；只有审查/验收记录放 `archive/`。
 5. 文档里的相对链接尽量用 `./`/`../`，移动文件后跑一次链接检查。
+
+
+## ios/ — iOS 本地 Python 运行时
+
+- [ios/README.md](./ios/README.md)：阶段状态、架构结论与约束。
+- [ios/DEPENDENCY_COMPATIBILITY.md](./ios/DEPENDENCY_COMPATIBILITY.md)：依赖兼容性报告（Phase 1）。
+- [ios/runtime-poc/README.md](../ios/runtime-poc/README.md)：Phase 2 PoC 与 CI 说明。
