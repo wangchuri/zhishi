@@ -81,7 +81,7 @@
 | pymupdf | ≥1.24.0 | C/D | C/MuPDF；无 iOS Wheel；Android 也避开了它（用 pdfminer/PDFBox）；iOS 建议 PDFKit 桥 + pdfminer 文本 |
 | pdfplumber | ≥0.11.0 | B | 纯 Python + Pillow/pdfminer；本轮未直接使用；iOS 用 pdfminer.six |
 | PyPDF2 | ≥3.0.0 | A | 纯 Python |
-| python-docx | ≥1.0.0 | C | 依赖 lxml（C）；PySwift/PyPI 均未核对到 lxml iOS Wheel，需交叉编译或原生 XML 桥 |
+| python-docx | ≥1.0.0 | C | 依赖 lxml（C）；iOS 未打包。当前用 stdlib zipfile+ElementTree 提取段落/标题/表格文本（`parse_docx_bytes` iOS 分支），复杂排版/图片降级 |
 | Pillow | ≥10.0.0 | B | PyPI **已有 cp313 iOS arm64/iphonesimulator Wheel**（13.0.0） |
 | chromadb | ≥0.5.0 | C/D | 含 Rust 扩展、onnxruntime、tokenizers 等；Android 已改为原生 ONNX + FTS5；iOS 当前明确退回 FTS5 关键词（`_pick_mobile_store`），语义检索待 ONNX 桥接 |
 | fastembed | ≥0.4.0 | C/D | onnxruntime + tokenizers + numpy；无 iOS Wheel；Android 未使用 |
@@ -100,7 +100,7 @@
 | h11 | uvicorn | A | 纯 Python（优先 http=h11） |
 | greenlet | sqlalchemy | B | PySwift 3.5.1 iOS wheel 已随 Phase 5 导入验证；模拟器/真机切片固定 |
 | MarkupSafe | jinja2 | B | PyPI cp313 iOS 3.0.4 wheel；Phase 5 导入验证 |
-| lxml | python-docx | C | PyPI/PySwift 均未找到 iOS Wheel；需交叉编译或原生 XML |
+| lxml | python-docx | C | PyPI/PySwift 均未找到 iOS Wheel；iOS DOCX 文本已用 stdlib fallback；完整 lxml/复杂 DOCX 仍需交叉编译或原生 XML 桥 |
 | numpy | chromadb/fastembed/OnnxVectorStore | B | Phase 5 用 PySwift **2.4.6** cp313 iOS wheel 跑通真实 backend 导入（模拟器）；桌面 2.3.5 |
 | onnxruntime | chromadb/fastembed | C/D | PyPI/PySwift 均无 iOS Python Wheel；iOS 原生 ONNX Runtime 可行 |
 | tokenizers | fastembed | C | Rust；无 iOS Wheel |

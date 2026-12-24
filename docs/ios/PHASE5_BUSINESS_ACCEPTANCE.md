@@ -1,8 +1,8 @@
 # Phase 5 验收记录：真实业务接口（English 复习 + KB）与 iOS 降级路径
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51589148548](https://github.com/wangchuri/zhishi/actions/runs/51589148548)（成功；含 TXT/PDF 真实上传）
-上一轮业务 smoke：[#51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)
+CI：[iOS Real Backend Server PoC #51615146761](https://github.com/wangchuri/zhishi/actions/runs/51615146761)（成功；含 TXT/PDF/DOCX 真实上传）
+前序：[#51589148548](https://github.com/wangchuri/zhishi/actions/runs/51589148548)（TXT/PDF）、[#51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)（English/KB）
 分支：`feat/ios-runtime-poc`，提交 `b2e3c4a`
 前置：[真实 backend/前端验收](./PHASE5_SERVER_ACCEPTANCE.md)（run 51579947506）
 
@@ -62,7 +62,9 @@ CI：[iOS Real Backend Server PoC #51589148548](https://github.com/wangchuri/zhi
 - 注意：本轮健康就绪时 uptime 44.1s（比上一轮 13.4s 更慢；启动耗时波动大，
   需要专测/优化，不能把 150s 健康检查当作最终方案）。
 
-## 1.6 真实文件上传（TXT + PDF）
+## 1.6 真实文件上传（TXT + PDF + DOCX）
+
+> 2026-12-24 追加 DOCX：见 1.7。TXT/PDF 首轮验证为 run 51589148548。
 
 本轮 CI（run 51589148548）在真实 backend 上新增：
 
@@ -75,11 +77,30 @@ CI：[iOS Real Backend Server PoC #51589148548](https://github.com/wangchuri/zhi
 - PDF 内嵌图片仍按 iOS 降级规则跳过（本 fixture 无图）；DOCX/lxml 未测；
 - `/health` 本轮 `uptime_seconds=34.8`；设备 ARM64 编译通过。
 
+## 1.7 iOS DOCX 文本降级与真实上传（run 51615146761）
+
+iOS 没有 `lxml`/`python-docx` Wheel；新增 **stdlib DOCX 文本降级**，避免静默失败：
+
+- `parser.parse_docx_bytes` 在 `is_ios()` 时走 `_parse_docx_stdlib`：
+  - `zipfile` + `xml.etree.ElementTree` 读取 `word/document.xml`；
+  - 保留段落、`Title`/`Heading 1-3` 标题、简单表格文本（输出 Markdown 行）；
+  - **不保留**图片、复杂样式、页眉页脚、完整排版；warning 明确写
+    “iOS DOCX：lxml/python-docx 尚未移植，使用 stdlib 提取段落/表格文本（标题样式与图片降级，不保留完整排版）”；
+- Android/桌面保持原 `python-docx` 分支，不变；
+- 真实上传 `fixtures/ios-sample.docx`（36KB，段落 + 两级标题 + 2x2 表格）：
+  - `POST /api/v1/kb/upload` → 200，`status=completed`；
+  - `/segments` → `segment_status=completed`、`total=2`；
+    - 段 1：`# Zhishi iOS DOCX` + 正文；
+    - 段 2：`## Table sample` + `| Name | Value |` / `| --- | --- |` / `| platform | ios |`；
+  - `/content` 完整返回同上 markdown，`has_raw_file=true`、`preview_mode=docx`；
+- iOS 未打包 `lxml`/`python-docx`；仍不建议把 DOCX 复杂排版/图片视为已支持；
+- 单测：`test_ios_paths.py` + `test_ios_native_fallbacks.py` = **7 passed**（新增 DOCX stdlib fallback 测试）。
+
 ## 2. 仍未验证 / 不能宣称
 
 - ❌ 物理 ARM64 真机运行、签名/公证/App Store；
 - ❌ 真实 SSE/聊天/流式回答、云端登录、AI/OCR/ASR；
-- ❌ 真实业务文件上传（KB upload/解析）、PDF 图片、DOCX；
+- ❌ 真实业务文件上传中的复杂格式：PDF 图片、DOCX 图片/复杂排版（DOCX 文本已用 stdlib 降级并通过上传）；
 - ❌ 语义检索（iOS ONNX 桥接未做）；
 - ❌ 插件市场/外部插件；`external.py` 当前只允许 android/desktop；
 - ❌ `_current_platform()` 仍默认 `desktop`，云端契约是否接受 `ios` 未核对；
