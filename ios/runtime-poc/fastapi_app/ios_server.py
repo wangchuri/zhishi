@@ -27,6 +27,20 @@ _STARTED_AT = time.time()
 _FIRST_HEALTH_MS = None
 
 
+def _optional_deps() -> dict:
+    """Report optional DOCX/native dependencies without hiding import failures."""
+    import importlib
+
+    out: dict = {}
+    for name in ("lxml", "docx"):
+        try:
+            mod = importlib.import_module(name)
+            out[name] = getattr(mod, "__version__", "ok")
+        except Exception as exc:  # noqa: BLE001
+            out[name] = f"unavailable: {type(exc).__name__}: {exc}"
+    return out
+
+
 def _memory_info() -> dict:
     """Best-effort process peak RSS (Darwin ru_maxrss is bytes)."""
     try:
@@ -121,6 +135,7 @@ def health() -> dict:
             "to_first_health": _FIRST_HEALTH_MS,
         },
         "memory": _memory_info(),
+        "optional": _optional_deps(),
     }
 
 

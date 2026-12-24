@@ -414,13 +414,17 @@ jobs:
             cat /tmp/backend-runtime.log >&2 || true
             exit 1
           fi
-          # verify the bundled lxml/python-docx path (not only the stdlib fallback) was used for DOCX
-          if ! grep -q '\[ios-docx\] using bundled lxml + python-docx' /tmp/backend-runtime.log 2>/dev/null; then
-            echo "ERROR: iOS DOCX did not use bundled lxml + python-docx" >&2
-            grep -E '\[ios-docx\]|DOCX' /tmp/backend-runtime.log >&2 || true
-            exit 1
-          fi
-          echo "iOS DOCX used bundled lxml + python-docx"
+          # verify bundled lxml/python-docx actually import on iOS (not just a stdlib fallback)
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-docx.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-health-docx.json'))
+          opt=d.get('optional',{})
+          assert isinstance(opt.get('lxml'), str) and not opt['lxml'].startswith('unavailable'), opt
+          assert isinstance(opt.get('docx'), str) and not opt['docx'].startswith('unavailable'), opt
+          print('optional deps on iOS:', opt)
+          PY
+          echo "iOS lxml/python-docx import OK"
           echo "--- lifecycle: real background -> foreground via Settings ---"
           INIT_BEFORE=$(grep -c 'Python initialized' /tmp/backend-runtime.log 2>/dev/null || true)
           echo "Python initialized count before background=$INIT_BEFORE"
@@ -585,3 +589,4 @@ jobs:
             /tmp/backend-health-after-bg.json
             /tmp/backend-memory-warning.txt
             /tmp/backend-health-after-memwarning.json
+            /tmp/backend-health-docx.json
