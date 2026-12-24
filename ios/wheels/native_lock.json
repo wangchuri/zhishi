@@ -119,5 +119,23 @@
         "size": 139350
       }
     ]
+  },
+  "lxml-6.1.3": {
+    "version": "6.1.3",
+    "source": "Flet index (https://pypi.flet.dev/lxml/)",
+    "files": [
+      {
+        "filename": "lxml-6.1.3-1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://pypi.flet.dev/-/ver_1k5Dks/lxml-6.1.3-1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "a70944470b9e9642a2f9259b2788fe65a9c3b6d9c1509ad6edf02f354d7dd795",
+        "size": 2868751
+      },
+      {
+        "filename": "lxml-6.1.3-1-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://pypi.flet.dev/-/ver_6kd94/lxml-6.1.3-1-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "fc93593b8a5f6cb8edc1f7cf6a0761891cf160d95fa3e0f187008256f9f37297",
+        "size": 3075839
+      }
+    ]
   }
 }

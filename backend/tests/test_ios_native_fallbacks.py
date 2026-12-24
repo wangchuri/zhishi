@@ -54,7 +54,7 @@ def test_ios_docx_uses_stdlib_fallback(monkeypatch, tmp_path):
     buf = io.BytesIO()
     doc.save(buf)
 
-    md = parser.parse_docx_bytes(buf.getvalue())
+    md = parser._parse_docx_stdlib(buf.getvalue())
     assert "# Zhishi iOS DOCX" in md
     assert "Paragraph text from the stdlib DOCX fallback." in md
     assert "| Name | Value |" in md
@@ -90,3 +90,30 @@ def test_ios_pdf_images_pypdf_fallback(monkeypatch, tmp_path):
         im = Image.open(io.BytesIO(it["data"]))
         im.load()
         assert im.size == (120, 80)
+
+
+def test_ios_docx_prefers_python_docx_when_lxml_available(monkeypatch, tmp_path):
+    """iOS 打包 lxml + python-docx 时走完整解析；没有时上一测试覆盖 stdlib 降级。"""
+    monkeypatch.setenv("ZHISHI_IOS", "1")
+    monkeypatch.setenv("ZHISHI_IOS_DATA", str(tmp_path))
+    monkeypatch.delenv("ZHISHI_ANDROID", raising=False)
+    import io
+
+    from docx import Document
+
+    doc = Document()
+    doc.add_heading("Zhishi iOS DOCX", level=1)
+    doc.add_paragraph("Paragraph via python-docx.")
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Name"
+    table.cell(0, 1).text = "Value"
+    table.cell(1, 0).text = "platform"
+    table.cell(1, 1).text = "ios"
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    md = parser.parse_docx_bytes(buf.getvalue())
+    assert "# Zhishi iOS DOCX" in md
+    assert "Paragraph via python-docx." in md
+    assert "| Name | Value |" in md
+    assert "| platform | ios |" in md

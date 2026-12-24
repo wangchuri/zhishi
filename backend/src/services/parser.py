@@ -173,13 +173,20 @@ def parse_docx_bytes(content: bytes) -> str:
     from ..core.paths import is_ios
 
     if is_ios():
-        logger.warning(
-            "iOS DOCX：lxml/python-docx 尚未移植，使用 stdlib 提取段落/表格文本"
-            "（标题样式与图片降级，不保留完整排版）"
-        )
-        return _parse_docx_stdlib(content)
-
-    from docx import Document
+        try:
+            from docx import Document
+        except Exception as exc:  # noqa: BLE001 - 缺 lxml/python-docx 时保留 stdlib 降级
+            logger.warning(
+                "iOS DOCX：lxml/python-docx 不可用（%s: %s），退回 stdlib 提取段落/表格文本"
+                "（标题样式与图片降级，不保留完整排版）",
+                type(exc).__name__, exc,
+            )
+            print("[ios-docx] lxml/python-docx unavailable; using stdlib fallback", flush=True)
+            return _parse_docx_stdlib(content)
+        logger.info("iOS DOCX：使用打包的 lxml + python-docx 解析")
+        print("[ios-docx] using bundled lxml + python-docx", flush=True)
+    else:
+        from docx import Document
 
     doc = Document(io.BytesIO(content))
     lines: list[str] = []
@@ -195,6 +202,21 @@ def parse_docx_bytes(content: bytes) -> str:
                 lines.append(f"### {text}")
             else:
                 lines.append(text)
+    # 表格：python-docx 路径补上表格文本（与 iOS stdlib fallback 一致）；不提取图片。
+    for table in doc.tables:
+        rows: list[list[str]] = []
+        for row in table.rows:
+            cells = [" ".join(cell.text.split()) for cell in row.cells]
+            if any(cells):
+                rows.append(cells)
+        if not rows:
+            continue
+        table_lines: list[str] = []
+        for ri, row in enumerate(rows):
+            table_lines.append("| " + " | ".join(row) + " |")
+            if ri == 0:
+                table_lines.append("| " + " | ".join("---" for _ in row) + " |")
+        lines.append("\n".join(table_lines))
     return "\n\n".join(lines)
 
 

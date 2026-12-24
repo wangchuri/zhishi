@@ -146,15 +146,15 @@ def main() -> None:
     for slice_name, platform in SLICES.items():
         is_sim = slice_name == "ios-simulator"
         native_files: list[dict] = []
-        for key in ("sqlalchemy-2.0.49", "greenlet-3.5.1", "numpy-2.4.6", "cryptography-48.0.0", "cffi-2.0.0", "markupsafe-3.0.4"):
+        for key in ("sqlalchemy-2.0.49", "greenlet-3.5.1", "numpy-2.4.6", "cryptography-48.0.0", "cffi-2.0.0", "markupsafe-3.0.4", "lxml-6.1.3"):
             for info in lock[key]["files"]:
                 name = info["filename"]
                 if is_sim and "x86_64_iphonesimulator" in name:
                     native_files.append(info)
                 elif not is_sim and "arm64_iphoneos" in name:
                     native_files.append(info)
-        if len(native_files) != 6:
-            raise SystemExit(f"{slice_name}: expected 6 native wheels, got {len(native_files)}")
+        if len(native_files) != 7:
+            raise SystemExit(f"{slice_name}: expected 7 native wheels, got {len(native_files)}")
         install_slice(slice_name, platform, native_files, pyyaml_sdist)
 
     copy_backend_resources()

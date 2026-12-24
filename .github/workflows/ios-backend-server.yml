@@ -388,6 +388,17 @@ jobs:
           echo "image pdf ok: $IMG_ID -> $IMG_URL"
 
           echo "docx upload ok: $DOCX_ID"
+          sleep 1
+          if [ -n "$CONTAINER" ]; then
+            cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+          fi
+          # verify the bundled lxml/python-docx path (not only the stdlib fallback) was used
+          if ! grep -q '\[ios-docx\] using bundled lxml + python-docx' /tmp/backend-runtime.log 2>/dev/null; then
+            echo "ERROR: iOS DOCX did not use bundled lxml + python-docx" >&2
+            grep -E '\[ios-docx\]|DOCX' /tmp/backend-runtime.log >&2 || true
+            exit 1
+          fi
+          echo "iOS DOCX used bundled lxml + python-docx"
 
           echo "uploads ok: txt=$TXT_ID pdf=$PDF_ID"
 
