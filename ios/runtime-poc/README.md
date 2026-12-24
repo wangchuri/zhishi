@@ -86,6 +86,19 @@ xcodebuild -project PythonRuntimePoC.xcodeproj -scheme PythonRuntimePoC \
 > Phase 3 使用自建 `pydantic-core 2.50.5` iOS wheel + `pydantic 2.14.4`，
 > 与当前桌面/backend 版本对齐。早期 PySwift 2.46.4 fallback 记录见验收文档。
 
+
+## Phase 5：真实 backend 导入探测（已通过 CI）
+
+- `fastapi_app/backend_probe.py`：在 iOS 进程内 `import src.main`，检查 iOS 路径与
+  SQLAlchemy/numpy/cryptography 加载；`GET /api/backend-import` 返回 71 routes。
+- `scripts/prepare_backend_deps.py`：按 `ios/wheels/native_lock.json` 校验并安装
+  SQLAlchemy/numpy/cryptography/greenlet/cffi/MarkupSafe/PyYAML 等，构建两个切片；
+  把 `backend/src`、`prompts`、`skills`、`official_plugins` 复制到 `fastapi_app/`（生成物）。
+- CI：[iOS FastAPI Runtime PoC #51572982759](https://github.com/wangchuri/zhishi/actions/runs/51572982759)；
+  模拟器真实 backend 导入成功（首次约 27.2s），ARM64 设备编译成功。
+- 验收记录：[Phase 5 导入探测记录](../../docs/ios/PHASE5_IMPORT_PROBE.md)
+- **尚未挂载真实 71 条路由，也未托管真实前端 dist。**
+
 ## 已知限制（Phase 2）
 
 - 尚未接 Capacitor/正式 iOS 工程；当前用原生 WKWebView 验证最小闭环。

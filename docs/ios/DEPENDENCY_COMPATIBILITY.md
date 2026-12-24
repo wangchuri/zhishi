@@ -68,16 +68,16 @@
 |---|---|---|---|
 | fastapi | 0.165.1 | A | 纯 Python；依赖 pydantic、starlette |
 | uvicorn | 0.54.0 | A | 纯 Python；用 `workers=1, loop=asyncio, http=h11, reload=False` |
-| sqlalchemy | 2.0.25 | B | PySwift 索引有 2.0.49 cp313 iOS wheel；主包也支持纯 Python 回退；尚未接入测试 |
+| sqlalchemy | 2.0.25 | B | Phase 5 用 PySwift **2.0.49** iOS wheel 跑通真实 `src.main` 导入（模拟器）；与桌面 2.0.25 有偏差，需回归 |
 | pydantic | ≥2.12 | B | 本身纯 Python；iOS 用 `pydantic==2.14.4` + **自建** `pydantic-core==2.50.5` iOS wheel 已跑通（Phase 3），与桌面/backend 对齐 |
 | pydantic-settings | ≥2.2.1 | A | 纯 Python；依赖 pydantic |
 | python-dotenv | 1.0.1 | A | 纯 Python |
-| PyYAML | ≥6.0.3 | A/B | 有 C 加速但可纯 Python；PySwift 索引未找到，需验证纯 Python fallback 或自建 |
+| PyYAML | ≥6.0.3 | A | 无 iOS wheel；Phase 5 用 PyPI sdist 的纯 Python `lib/yaml` 复制（6.0.5），未编译 `_yaml`，导入验证通过 |
 | jinja2 | ≥3.1.0 | A | 纯 Python；依赖 MarkupSafe |
 | python-multipart | 0.0.6 | A | 纯 Python |
 | requests | 2.31.0 | A | 纯 Python |
 | httpx | 0.27.0 | A | 纯 Python；SSE/HTTP 客户端 |
-| cryptography | ≥41.0 | B/C | PyPI 最新无 iOS Wheel；PySwift 索引有 48.0.0 cp313 abi3 iOS wheel；插件 Ed25519 验签依赖，需固定 SHA 并实测 |
+| cryptography | ≥41.0 | B | Phase 5 用 PySwift **48.0.0** cp313 abi3 iOS wheel 跑通导入（模拟器）；桌面 49.0.0，版本需对齐/回归 |
 | pymupdf | ≥1.24.0 | C/D | C/MuPDF；无 iOS Wheel；Android 也避开了它（用 pdfminer/PDFBox）；iOS 建议 PDFKit 桥 + pdfminer 文本 |
 | pdfplumber | ≥0.11.0 | B | 纯 Python + Pillow/pdfminer；本身无原生扩展 |
 | PyPDF2 | ≥3.0.0 | A | 纯 Python |
@@ -98,14 +98,14 @@
 | starlette | fastapi | A | 纯 Python |
 | anyio | fastapi/httpx | A | 纯 Python |
 | h11 | uvicorn | A | 纯 Python（优先 http=h11） |
-| greenlet | sqlalchemy | C | iOS 无 Wheel；若走纯同步 SQLAlchemy 可评估不需要，需实际 import 验证 |
-| MarkupSafe | jinja2 | B | PyPI 已有 cp313 iOS Wheel（3.0.4） |
+| greenlet | sqlalchemy | B | PySwift 3.5.1 iOS wheel 已随 Phase 5 导入验证；模拟器/真机切片固定 |
+| MarkupSafe | jinja2 | B | PyPI cp313 iOS 3.0.4 wheel；Phase 5 导入验证 |
 | lxml | python-docx | C | PyPI/PySwift 均未找到 iOS Wheel；需交叉编译或原生 XML |
-| numpy | chromadb/fastembed/OnnxVectorStore | B | PySwift 索引有 2.4.x cp313 iOS wheel；若保留语义检索仍必须解决 onnxruntime/tokenizers |
+| numpy | chromadb/fastembed/OnnxVectorStore | B | Phase 5 用 PySwift **2.4.6** cp313 iOS wheel 跑通真实 backend 导入（模拟器）；桌面 2.3.5 |
 | onnxruntime | chromadb/fastembed | C/D | PyPI/PySwift 均无 iOS Python Wheel；iOS 原生 ONNX Runtime 可行 |
 | tokenizers | fastembed | C | Rust；无 iOS Wheel |
 | chromadb-rust-bindings | chromadb | C | Rust；无 iOS Wheel |
-| cffi / pycparser | soundfile | C | cffi 原生；iOS 需构建或绕过 |
+| cffi / pycparser | cryptography/pdfminer | B | cffi 2.0.0 PySwift iOS wheel + pycparser 纯 Python；Phase 5 导入验证；PyPI cffi 2.1.1 暂无 x86_64 模拟器 wheel |
 | orjson / hnswlib / posthog / opentelemetry 等 | chromadb 传递 | C/E | 需按实际安装树逐个核对；Android 已通过不安装 chromadb 避开 |
 
 ## 4. 与 Android 的差异（需要决策）
@@ -159,6 +159,14 @@ iOS 不能假设“Android 的锁版本可以直接拿来用”；Phase 3 前需
 
 因此 Python 业务层的大部分依赖已有可达路线，但完整 backend 仍需逐项实测，
 尤其不能假设 `onnxruntime` / `sherpa-onnx` 能通过 Python binding 直接工作。
+
+## 5.2 Phase 5 导入探测结果（2026-12-24）
+
+真实 `import src.main` 已在 iOS 模拟器成功：**71 条路由**；SQLAlchemy 2.0.49 /
+numpy 2.4.6 / cryptography 48.0.0；`is_ios=true`，数据目录在 Application Support，
+前端资源目录指向 App Bundle 内 `web/`。首次 import 约 27 秒（Debug 模拟器）。
+详见 [PHASE5_IMPORT_PROBE.md](./PHASE5_IMPORT_PROBE.md)。
+**注意：目前只验证 import，真实 71 条路由尚未挂载到 iOS 本地服务器，真实前端未托管。**
 
 ## 6. Phase 2 结论与下一步
 

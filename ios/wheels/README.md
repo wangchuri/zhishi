@@ -30,6 +30,14 @@ CI：[iOS Python Wheels #51542624286](https://github.com/wangchuri/zhishi/action
   Apple Silicon 模拟器需要另行验证（可能需要升级/切换 Rust target）。
 - 单次两个 arch 的 release 构建约 23 分钟（LTO release）；不要在普通文档改动时触发。
 
+## 其他 iOS 原生依赖（Phase 5）
+
+`native_lock.json` 固定了 SQLAlchemy 2.0.49、greenlet 3.5.1、numpy 2.4.6、
+cryptography 48.0.0、cffi 2.0.0（PySwift mobile wheels）与 MarkupSafe 3.0.4
+（PyPI cp313 iOS wheel）的文件名/URL/SHA256，以及 PyYAML 6.0.5 纯 Python sdist。
+`ios/runtime-poc/scripts/prepare_backend_deps.py` 会逐文件校验并安装到模拟器/真机切片。
+可用性已由 Phase 5 的真实 `src.main` import 验证（模拟器）。
+
 ## 早期备选路线（保留记录）
 
 PySwift / BeeWare mobile wheel index 提供 `pydantic_core 2.46.4` 的 iOS
