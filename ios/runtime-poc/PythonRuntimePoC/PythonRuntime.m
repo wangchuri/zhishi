@@ -101,8 +101,14 @@
         NSString *dataDir = args[@"dataDir"] ?: @"";
         NSInteger port = [args[@"port"] integerValue] ?: 17777;
         NSString *pythonHome = [resourcePath stringByAppendingPathComponent:@"python"];
-        NSString *appPath = [resourcePath stringByAppendingPathComponent:@"app"];
-        [self appendLog:[NSString stringWithFormat:@"pythonHome=%@ appPath=%@", pythonHome, appPath]];
+        const char *appDirEnv = getenv("ZHISHI_IOS_APP_DIR");
+        NSString *appDir = appDirEnv ? [NSString stringWithUTF8String:appDirEnv] : @"app";
+        if (appDir.length == 0) appDir = @"app";
+        NSString *appPath = [resourcePath stringByAppendingPathComponent:appDir];
+        const char *moduleEnv = getenv("ZHISHI_IOS_APP_MODULE");
+        NSString *moduleName = moduleEnv ? [NSString stringWithUTF8String:moduleEnv] : @"server";
+        if (moduleName.length == 0) moduleName = @"server";
+        [self appendLog:[NSString stringWithFormat:@"pythonHome=%@ appPath=%@ module=%@", pythonHome, appPath, moduleName]];
 
         setenv("ZHISHI_IOS", "1", 1);
         setenv("ZHISHI_IOS_DATA", dataDir.fileSystemRepresentation, 1);
@@ -189,7 +195,7 @@
             PyList_Insert(sysPathList, 0, appPathObj);
         }
         Py_XDECREF(appPathObj);
-        [self appendLog:[NSString stringWithFormat:@"server.py exists=%d appPath=%@", [[NSFileManager defaultManager] fileExistsAtPath:[appPath stringByAppendingPathComponent:@"server.py"]] ? 1 : 0, appPath]];
+        [self appendLog:[NSString stringWithFormat:@"%@.py exists=%d appPath=%@", moduleName, [[NSFileManager defaultManager] fileExistsAtPath:[appPath stringByAppendingPathComponent:[moduleName stringByAppendingPathExtension:@"py"]]] ? 1 : 0, appPath]];
         PyObject *sysPath = PySys_GetObject("path");
         if (sysPath != NULL) {
             PyObject *sysPathRepr = PyObject_Repr(sysPath);
@@ -202,7 +208,7 @@
             }
         }
 
-        PyObject *server = PyImport_ImportModule("server");
+        PyObject *server = PyImport_ImportModule(moduleName.UTF8String);
         if (server == NULL) {
             PyObject *excType = NULL;
             PyObject *excValue = NULL;
@@ -223,7 +229,7 @@
             Py_XDECREF(excValue);
             Py_XDECREF(excTraceback);
             PyErr_Print();
-            [self appendLog:@"Import server.py failed"];
+            [self appendLog:[NSString stringWithFormat:@"Import %@.py failed", moduleName]];
             PyEval_SaveThread();
             return;
         }
@@ -244,7 +250,7 @@
         }
         Py_DECREF(server);
 
-        // 释放 GIL，让 server.py 里的 Python 线程（HTTP 服务）继续执行。
+        // 释放 GIL，让 Python 里的 HTTP 服务线程继续执行。
         // 该 NSThread 保持存活直到进程退出；iOS 上不主动 finalize 解释器。
         PyEval_SaveThread();
         while (YES) {

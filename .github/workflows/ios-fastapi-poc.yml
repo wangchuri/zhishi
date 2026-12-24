@@ -1,0 +1,244 @@
+name: iOS FastAPI Runtime PoC
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/runtime-poc/fastapi_app/**"
+      - "ios/runtime-poc/fastapi_requirements_ios.txt"
+      - "ios/runtime-poc/fastapi_app_packages/**"
+      - "ios/runtime-poc/scripts/prepare_fastapi_deps.sh"
+      - "ios/runtime-poc/scripts/prepare.sh"
+      - "ios/runtime-poc/project.yml"
+      - "ios/runtime-poc/PythonRuntimePoC/**"
+      - "ios/runtime-poc/FastAPIPoC/**"
+      - ".github/workflows/ios-fastapi-poc.yml"
+      - "docs/ios/**"
+
+permissions:
+  contents: read
+
+jobs:
+  fastapi-poc:
+    name: FastAPI + Pydantic v2 simulator smoke
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+
+      - name: Install XcodeGen (pinned)
+        run: |
+          curl -fL --retry 3 -o /tmp/xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+          /tmp/xcodegen/bin/xcodegen --version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Prepare pinned Python.xcframework and Xcode project
+        run: bash ios/runtime-poc/scripts/prepare.sh
+
+      - name: Prepare FastAPI iOS dependency slices
+        run: bash ios/runtime-poc/scripts/prepare_fastapi_deps.sh
+
+      - name: Build FastAPIPoC simulator app
+        run: |
+          set -o pipefail
+          cd ios/runtime-poc
+          xcodebuild \
+            -project PythonRuntimePoC.xcodeproj \
+            -scheme FastAPIPoC \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-fastapi \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS="$(uname -m)" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee /tmp/ios-build-fastapi-sim.log
+
+      - name: Run FastAPI simulator smoke test
+        run: |
+          set -euo pipefail
+          cd ios/runtime-poc
+          APP="build-fastapi/Build/Products/Debug-iphonesimulator/FastAPIPoC.app"
+          test -d "$APP"
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in data.get("devices", {}).items():
+              for d in devices:
+                  name = d.get("name", "")
+                  if d.get("isAvailable") and "iPhone" in name:
+                      print(d["udid"]); raise SystemExit
+          raise SystemExit("no available iPhone simulator")
+          ')
+          echo "Simulator UDID=$UDID"
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.zhishi.fastapipoc
+          sleep 3
+          rm -f /tmp/fastapi-health.json /tmp/fastapi-modules.json /tmp/fastapi-state.json
+          for i in $(seq 1 90); do
+            if curl -fsS --max-time 2 http://127.0.0.1:17777/health > /tmp/fastapi-health.json 2>/dev/null; then
+              echo "health ready after ${i} attempts"; break
+            fi
+            sleep 2
+          done
+          if [ ! -s /tmp/fastapi-health.json ]; then
+            echo "ERROR: FastAPI server did not become reachable on 127.0.0.1:17777" >&2
+            CONTAINER=$(xcrun simctl get_app_container "$UDID" com.zhishi.fastapipoc data 2>/dev/null || true)
+            echo "--- app container: $CONTAINER ---" >&2
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/fastapi-runtime.log 2>/dev/null || true
+              cat /tmp/fastapi-runtime.log >&2 || true
+            fi
+            exit 1
+          fi
+          echo "--- /health ---"; cat /tmp/fastapi-health.json; echo
+          python3 - <<'PY'
+          import json, sys
+          h = json.load(open('/tmp/fastapi-health.json'))
+          assert h.get('status') == 'ok', h
+          assert h.get('framework') == 'fastapi', h
+          assert h.get('pydantic_core') == '2.46.4', h
+          assert h.get('pydantic') == '2.13.4', h
+          print('health asserts ok:', h['python'], h['fastapi'], h['pydantic'], h['pydantic_core'])
+          PY
+
+          echo "--- /api/modules ---"
+          curl -fsS --max-time 30 http://127.0.0.1:17777/api/modules > /tmp/fastapi-modules.json
+          cat /tmp/fastapi-modules.json; echo
+          python3 - <<'PY'
+          import json, sys
+          modules = json.load(open('/tmp/fastapi-modules.json'))
+          bad = {k: v for k, v in modules.items() if not str(v).startswith('ok')}
+          if bad:
+              print('module checks failed:', bad, file=sys.stderr); sys.exit(1)
+          print('all module checks ok')
+          PY
+
+          echo "--- GET/POST/JSON ---"
+          curl -fsS --max-time 15 -X POST http://127.0.0.1:17777/api/echo \
+            -H 'Content-Type: application/json' \
+            -d '{"message":"hello 知拾","count":2}' | tee /tmp/fastapi-echo.json; echo
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/fastapi-echo.json'))
+          assert d.get('echo') == 'hello 知拾 hello 知拾', d
+          assert d.get('validated') is True, d
+          print('echo ok')
+          PY
+          echo "--- Pydantic validation (expect 422) ---"
+          CODE=$(curl -sS --max-time 15 -o /tmp/fastapi-invalid.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:17777/api/echo -H 'Content-Type: application/json' \
+            -d '{"message":"hello","count":99}')
+          echo "HTTP $CODE"; cat /tmp/fastapi-invalid.json; echo
+          test "$CODE" = "422"
+
+          echo "--- file upload ---"
+          printf 'zhishi-ios-upload' > /tmp/ios-upload.txt
+          curl -fsS --max-time 20 -F 'file=@/tmp/ios-upload.txt;type=text/plain' \
+            http://127.0.0.1:17777/api/upload | tee /tmp/fastapi-upload.json; echo
+          python3 - <<'PY'
+          import hashlib, json
+          d = json.load(open('/tmp/fastapi-upload.json'))
+          assert d.get('ok') is True and d.get('size') == 17, d
+          assert d.get('sha256') == hashlib.sha256(b'zhishi-ios-upload').hexdigest(), d
+          print('upload ok')
+          PY
+
+          echo "--- SQLite ---"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/api/sqlite | tee /tmp/fastapi-sqlite.json; echo
+          python3 - <<'PY'
+          import json
+          d = json.load(open('/tmp/fastapi-sqlite.json'))
+          assert d.get('ok') is True and d.get('rows', 0) >= 1, d
+          print('sqlite ok')
+          PY
+
+          echo "--- HTTPS external + certificate verification ---"
+          curl -fsS --max-time 40 http://127.0.0.1:17777/api/https | tee /tmp/fastapi-https.json; echo
+          python3 - <<'PY'
+          import json, sys
+          d = json.load(open('/tmp/fastapi-https.json'))
+          if not d.get('ok') or not d.get('certificate_verified'):
+              print('HTTPS check failed:', d, file=sys.stderr); sys.exit(1)
+          print('https ok:', d.get('status'), d.get('url'))
+          PY
+
+          echo "--- SSE ---"
+          curl -fsS -N --max-time 20 http://127.0.0.1:17777/api/sse > /tmp/fastapi-sse.txt
+          cat /tmp/fastapi-sse.txt; echo
+          python3 - <<'PY'
+          lines = [l for l in open('/tmp/fastapi-sse.txt') if l.startswith('data: ')]
+          assert len(lines) == 3, lines
+          import json
+          for i, l in enumerate(lines, 1):
+              payload = json.loads(l[6:])
+              assert payload.get('index') == i, payload
+          print('sse ok: 3 events')
+          PY
+
+          echo "--- WKWebView loaded state ---"
+          for i in $(seq 1 45); do
+            curl -fsS --max-time 5 http://127.0.0.1:17777/api/state > /tmp/fastapi-state.json 2>/dev/null || true
+            if python3 -c "import json; d=json.load(open('/tmp/fastapi-state.json')); raise SystemExit(0 if d.get('webview_loaded') and d.get('sse_completed') else 1)" 2>/dev/null; then
+              cat /tmp/fastapi-state.json; echo
+              echo "POC_FASTAPI_SIMULATOR_OK"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: WKWebView did not report loading the FastAPI page" >&2
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" com.zhishi.fastapipoc data 2>/dev/null || true)
+          if [ -n "$CONTAINER" ]; then
+            cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/fastapi-runtime.log 2>/dev/null || true
+            cat /tmp/fastapi-runtime.log >&2 || true
+          fi
+          exit 1
+
+      - name: Build FastAPIPoC device arm64 (unsigned compile check)
+        run: |
+          set -o pipefail
+          cd ios/runtime-poc
+          xcodebuild \
+            -project PythonRuntimePoC.xcodeproj \
+            -scheme FastAPIPoC \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-fastapi-device \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee /tmp/ios-build-fastapi-device.log
+
+      - name: Upload logs on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-fastapi-poc-logs
+          if-no-files-found: ignore
+          path: |
+            /tmp/ios-build-fastapi-sim.log
+            /tmp/ios-build-fastapi-device.log
+            /tmp/fastapi-health.json
+            /tmp/fastapi-modules.json
+            /tmp/fastapi-echo.json
+            /tmp/fastapi-invalid.json
+            /tmp/fastapi-upload.json
+            /tmp/fastapi-sqlite.json
+            /tmp/fastapi-https.json
+            /tmp/fastapi-sse.txt
+            /tmp/fastapi-state.json
+            /tmp/fastapi-runtime.log

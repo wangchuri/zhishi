@@ -182,3 +182,7 @@ docs/ssh_key/
 .build/
 ios/runtime-poc/Python.xcframework/
 ios/runtime-poc/PythonRuntimePoC.xcodeproj/
+
+# Generated iOS FastAPI dependency slices
+ios/runtime-poc/fastapi_app_packages/ios-*/
+ios/runtime-poc/fastapi_app/__pycache__/

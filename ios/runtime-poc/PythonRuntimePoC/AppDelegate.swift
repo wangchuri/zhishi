@@ -71,6 +71,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
             return
         }
 
+        if let appModule = Bundle.main.object(forInfoDictionaryKey: "ZHISHI_IOS_APP_MODULE") as? String,
+           !appModule.isEmpty {
+            setenv("ZHISHI_IOS_APP_MODULE", appModule, 1)
+        }
+        if let appDir = Bundle.main.object(forInfoDictionaryKey: "ZHISHI_IOS_APP_DIR") as? String,
+           !appDir.isEmpty {
+            setenv("ZHISHI_IOS_APP_DIR", appDir, 1)
+        }
         PythonRuntime.shared().start(
             withResourcePath: resourcePath,
             dataDir: dataURL.path,
