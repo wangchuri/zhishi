@@ -1,8 +1,8 @@
 # Phase 7：启动性能与生命周期（第一轮）
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)（成功；WebView 分阶段 timing + WebContent 终止恢复实测）
-前两轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)
+CI：[iOS Real Backend Server PoC #51603295323](https://github.com/wangchuri/zhishi/actions/runs/51603295323)（成功；WKWebView 预热 + WebContent 恢复）
+前三轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)、[#51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)
 分支：`feat/ios-runtime-poc`，提交 `c091bca`
 
 > 这是 Phase 7 的第一轮：加入计时、bytecode 预编译与生命周期 handler。
@@ -170,6 +170,48 @@ WebView TIMING {"dcl_ms":564,"load_ms":594,"resources":3,"transfer_bytes":1453}
   App + WebContent ≈439MB，加辅助进程约 **543MB**。
 - 内存比上一轮（约 470MB）更高，且 WebContent 是本轮重启后的新进程；仍需做分段峰值与
   WebView 内存优化，不能把单次采样当成稳定值。
+
+## 3.3 第四轮实测：WKWebView 预热（run 51603295323）
+
+### 改动
+
+- App 启动时先用 `webView.loadHTMLString` 加载一个极小的空白页面，提前启动
+  WebKit WebContent 进程（预热），与 Python backend import 重叠；
+- 预热页不使用 `127.0.0.1` 主机，`didFinish` 用 host 判断，不触发真实页面
+  `ZHISHI_POC_WEBVIEW_LOADED`/状态隐藏；
+- 真实加载前仍设 `realPageRequested`，预热阶段的 didStart/didCommit 单独记录；
+- 预热导航被真实 load 取消时的 `NSURLErrorCancelled` 不当作错误。
+
+### 实测
+
+```text
+WebView PREWARM_START    elapsed_ms~?      （启动阶段）
+WebView PREWARM_DID_START elapsed_ms=4203
+WebView PREWARM_DONE      elapsed_ms=4280
+WebView LOAD_REQUESTED    elapsed_ms=34492  (HEALTH_READY 26685)
+WebView DID_START         elapsed_ms=42272  ← 与 LOAD_REQUESTED 相差约 7.8s（上轮 41.2s）
+WebView DID_COMMIT        elapsed_ms=42359
+WebView LOADED            elapsed_ms=42713
+WebView TIMING            {"dcl_ms":1092,"load_ms":1100,"resources":3,"transfer_bytes":4474617}
+```
+
+- 预热页在 **4.28s** 完成，WebContent 进程在 backend import 期间已启动；
+- 真实 load 的启动 gap 从约 **41.2s → 7.8s**；真实页面 `didFinish` 从 **73.0s → 42.7s**
+  （不同 run，但方向明确；仍需固定环境 A/B + 多轮重复）；
+- 仍有一个待查点：`HEALTH_READY`（26.7s）到 `LOAD_REQUESTED`（34.5s）主线程回调延迟约 7.8s；
+  可能与模拟器 CPU 调度/主线程有关，需要进一步观测；
+- WebView 内容进程终止恢复仍通过：`webcontent_terminated` → reload → 第二次 LOADED，
+  恢复约 2.9s；第二次 timing `dcl_ms=670`（缓存命中）。
+- 本轮 health：`backend_import=21744.4ms`、`to_first_health=24790.2ms`、uptime 25.6s；
+  `ru_maxrss=212.3MB`。
+- `ps` 内存：App ≈228MB；WebContent ≈225MB；Networking ≈43MB；GPU ≈52MB；
+  App+WebContent ≈453MB，总计约 **548MB**（单次采样，仍偏高）。
+
+### 结论
+
+- 预热是有效的：WebView 启动不再等真实 load 才开始；
+- 仍需 Release A/B、固定模拟器镜像/缓存、多轮均值；不能把单次 42.7s 当保证；
+- 内存仍超 Android 约 300MB 参考目标，后续需 WebView/内存优化。
 
 ## 4. 仍未验证 / 下一步
 
