@@ -1,7 +1,7 @@
 # Phase 3 验收记录：FastAPI + Uvicorn + Pydantic v2
 
 日期：2026-12-24
-CI：[iOS FastAPI Runtime PoC #51548222230](https://github.com/wangchuri/zhishi/actions/runs/51548222230)（自建 pydantic-core 2.50.5；结果以该 run 为准）
+CI：[iOS FastAPI Runtime PoC #51548222230](https://github.com/wangchuri/zhishi/actions/runs/51548222230)（自建 pydantic-core 2.50.5；成功）
 分支：`feat/ios-runtime-poc`，提交 `2e84f3e`
 
 ## 1. 环境与依赖
