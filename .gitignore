@@ -193,3 +193,4 @@ ios/runtime-poc/fastapi_app/src/
 ios/runtime-poc/fastapi_app/prompts/
 ios/runtime-poc/fastapi_app/skills/
 ios/runtime-poc/fastapi_app/official_plugins/
+ios/runtime-poc/fastapi_app/web/

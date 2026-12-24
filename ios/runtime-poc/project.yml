@@ -28,6 +28,14 @@ schemes:
       config: Debug
     archive:
       config: Release
+  BackendServerPoC:
+    build:
+      targets:
+        BackendServerPoC: all
+    run:
+      config: Debug
+    archive:
+      config: Release
 targets:
   PythonRuntimePoC:
     type: application
@@ -127,3 +135,55 @@ targets:
           install_python "Python.xcframework" fastapi_app
           install_site_packages "Python.xcframework" fastapi_app_packages
           echo "Installed Python + FastAPI resources into $APP/python"
+
+  BackendServerPoC:
+    type: application
+    platform: iOS
+    sources:
+      - path: PythonRuntimePoC
+        excludes:
+          - Info.plist
+    dependencies:
+      - framework: Python.xcframework
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhishi.backendserverpoc
+        PRODUCT_NAME: BackendServerPoC
+        INFOPLIST_FILE: BackendServerPoC/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        SWIFT_OBJC_BRIDGING_HEADER: PythonRuntimePoC/PythonRuntimePoC-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: "NO"
+    postBuildScripts:
+      - name: Install Python runtime and real backend
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          APP="$CODESIGNING_FOLDER_PATH"
+          if [ -z "$APP" ] || [ ! -d "$APP" ]; then
+            echo "CODESIGNING_FOLDER_PATH is not an app bundle: $APP" >&2
+            exit 1
+          fi
+          rm -rf "$APP/fastapi_app" "$APP/fastapi_app_packages"
+          cp -R "$PROJECT_DIR/fastapi_app" "$APP/fastapi_app"
+          if [ "${PLATFORM_NAME:-}" = "iphoneos" ]; then
+            SLICE="ios-device"
+          else
+            SLICE="ios-simulator"
+          fi
+          if [ ! -d "$PROJECT_DIR/fastapi_app_packages/$SLICE" ]; then
+            echo "Missing dependency slice: $PROJECT_DIR/fastapi_app_packages/$SLICE" >&2
+            exit 1
+          fi
+          cp -R "$PROJECT_DIR/fastapi_app_packages/$SLICE" "$APP/fastapi_app_packages"
+          export EXPANDED_CODE_SIGN_IDENTITY_NAME="${EXPANDED_CODE_SIGN_IDENTITY_NAME:--}"
+          export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
+          source "$PROJECT_DIR/Python.xcframework/build/utils.sh"
+          install_python "Python.xcframework" fastapi_app
+          install_site_packages "Python.xcframework" fastapi_app_packages
+          echo "Installed Python + real backend resources into $APP/python"
