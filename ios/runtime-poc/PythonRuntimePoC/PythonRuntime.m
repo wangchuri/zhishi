@@ -26,6 +26,7 @@
     if (line.length == 0) return;
     os_log_t logger = os_log_create("com.zhishi.runtimepoc", "python");
     os_log_info(logger, "%{public}@", line);
+    NSLog(@"[Python] %@", line);
     if (self.logHandler) {
         self.logHandler(line);
     }

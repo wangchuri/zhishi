@@ -82,8 +82,9 @@ jobs:
           done
           if [ ! -s /tmp/health.json ]; then
             echo "ERROR: local Python HTTP server did not become reachable on 127.0.0.1:17777" >&2
-            xcrun simctl spawn "$UDID" log show --style compact --last 3m \
-              --predicate 'process == "PythonRuntimePoC"' 2>/dev/null | tail -150 >&2 || true
+            xcrun simctl spawn "$UDID" log show --info --debug --style compact --last 5m \
+              --predicate 'process == "PythonRuntimePoC"' 2>/dev/null \
+              | grep -E 'ZHISHI|\[Python|python|server|Traceback|Error|error|failed|Failed' | tail -200 >&2 || true
             exit 1
           fi
           echo "--- /health ---"; cat /tmp/health.json; echo

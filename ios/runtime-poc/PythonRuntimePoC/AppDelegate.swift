@@ -41,6 +41,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         self.webView = webView
         self.statusLabel = label
 
+        NSLog("ZHISHI_POC_START resource=%@", Bundle.main.resourcePath ?? "")
         startPythonRuntime()
         return true
     }
@@ -75,6 +76,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
             dataDir: dataURL.path,
             port: port,
             logHandler: { [weak self] line in
+                NSLog("[PythonRuntime] %@", line)
                 DispatchQueue.main.async {
                     self?.updateStatus("Python: \(line)")
                 }
@@ -103,6 +105,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
             DispatchQueue.main.async {
                 self.updateStatus("本地后端 30 秒内未就绪；请查看 Xcode/设备日志中的 Python 输出。")
             }
+            NSLog("ZHISHI_POC_HEALTH_TIMEOUT")
         }
     }
 
