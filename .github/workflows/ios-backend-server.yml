@@ -1,3 +1,4 @@
+# Phase 5: mount real backend (src.main:app) + real frontend dist in WKWebView
 name: iOS Real Backend Server PoC
 
 on:
