@@ -1,0 +1,149 @@
+# iOS 本地 Python 运行时：依赖兼容性报告（Phase 1）
+
+> 范围：当前 `preview` 的 `backend/requirements.txt`、`android-probe/app/build.gradle`、
+> `android-probe/` 与 `backend/src/` 的实际调用。
+> 本报告是 Phase 1 静态分析 + PyPI 元数据核对结果；**不等于 iOS 真机验证通过**。
+> 2026-12-24。
+
+## 1. 结论摘要
+
+- **Python 运行时可用**：采用 BeeWare `Python-Apple-support` `3.13-b20`
+  （CPython 3.13.18，含 `Python.xcframework`，支持 iOS arm64 真机 +
+  arm64/x86_64 模拟器），与 Android Chaquopy 的 Python 3.13 主版本一致。
+- **Phase 2 标准库 HTTP PoC 可独立验证**：不依赖第三方包，只用
+  `asyncio / threading / socket / sqlite3 / ssl / hashlib / json / pathlib`。
+- **完整 FastAPI 业务直接搬运存在硬阻塞**：`pydantic-core`（Rust）等
+  原生扩展没有 iOS Wheel；`cryptography`、`lxml`、`PyMuPDF`、`onnxruntime`、
+  `sherpa-onnx` 也没有 iOS Python Wheel。
+- **Android 与当前 backend 的依赖并不一致**：Android `build.gradle` 使用
+  FastAPI 0.109 / Pydantic 1.10，而当前 `backend/requirements.txt` 使用
+  FastAPI 0.165 / Pydantic ≥2.12（代码中已有 `ConfigDict`、`model_dump`）。
+  **不能直接照抄 Android 锁版本作为 iOS 方案**，需要单独确定 iOS 依赖基线。
+- **原生能力的可行路线**：参考 Android 的“Python 控业务 + 原生桥”模式：
+  - ONNX Runtime：iOS 原生 SDK + Swift/ObjC 桥（对应 Android `OnnxEmbedder.kt`）；
+  - PDF 图片/版面：iOS PDFKit/CoreGraphics + Swift/ObjC 桥（对应 Android `PdfImageExtractor.kt`）；
+  - ASR：`sherpa-onnx` iOS 原生/自建 XCFramework，或明确的产品降级方案；
+  - 其余纯 Python 业务代码尽量不改。
+
+## 2. 运行时与现有平台
+
+| 项 | Android 现状 | iOS 目标 | 结论 |
+|---|---|---|---|
+| Python | 3.13（Chaquopy 17.1.0） | 3.13.18（Python-Apple-support 3.13-b20） | 主版本一致 |
+| 解释器嵌入 | Chaquopy（gradle 插件） | `Python.xcframework` + `PyConfig` C API | 需独立 Runtime 模块 |
+| WebView | Android 原生 `WebView` + 本地 17777 | WKWebView（后续接 Capacitor/iOS 壳） | Phase 2 用原生 WKWebView 验证 |
+| 后端入口 | `android-probe/app/src/main/python/server.py` | 新增 iOS server 入口；复用 `src.main:app` | Phase 3 前先不引入业务 |
+| 前端产物 | 由 Python 后端托管，同源加载 | 同样由本地 Python 后端托管，同源加载 | 优先复用，避免 CORS/Cookie 变化 |
+| 监听地址 | `127.0.0.1:17777` | `127.0.0.1:17777` | 禁止 `0.0.0.0` |
+| 数据目录 | Chaquopy 私有目录 `ANDROID_PRIVATE` | Application Support | 不得写 App Bundle |
+| 内存控制 | Chaquopy/ONNX/PDFBox 限制 | 按 iOS 实测调整 | 目标约 300MB 是参考，不是硬限制 |
+
+### 2.1 关键平台差异
+
+- `backend/src/core/paths.py` 目前只有 `is_android()` / `is_frozen()`；
+  iOS 需要 `is_ios()`、`ZHISHI_IOS_DATA`、`frontend_dist_dir()` 的 iOS 分支。
+- `backend/src/core/device_info.py`、`zhixu_client.py` 目前识别
+  `android / web / desktop`；iOS 需要 `ios` 类型并保持服务端契约兼容。
+- `backend/src/services/parser.py`、`rag.py` 的 Android 分支通过
+  `embedder.py`（Chaquopy `jclass`）调用 Kotlin；iOS 需要等价的
+  `ios_bridge`（CPython C 扩展 / C 函数）或先在 Python 侧做平台回退。
+- `backend/src/plugins/external.py` 的 `ALLOWED_PLATFORMS` 当前只有
+  `android/desktop`；iOS 需要单独决定是否允许外部插件。
+- 认证：当前 CORS 放行 loopback / capacitor origin；同源本地 HTTP 下
+  Cookie、Origin 校验和 SSE 可沿用。**不要关闭 Origin/CSRF 校验**。
+
+## 3. 直接依赖分类
+
+> 依据：`backend/requirements.txt` 的 24 个直接依赖；PyPI 最新版本文件
+> 元数据查询（2026-12-24）；本机已安装包中实际 `.pyd` 文件。
+> “iOS Wheel”只统计文件名含 `ios` 的 Wheel；没有 Wheel 不等于绝对不能构建，
+> 但需要交叉编译或原生桥。
+
+| 依赖 | 版本（requirements） | 分类 | 依据 / 建议 |
+|---|---|---|---|
+| fastapi | 0.165.1 | A | 纯 Python；依赖 pydantic、starlette |
+| uvicorn | 0.54.0 | A | 纯 Python；用 `workers=1, loop=asyncio, http=h11, reload=False` |
+| sqlalchemy | 2.0.25 | B/C | 主包纯 Python；`cyextension` 有原生加速，可走纯 Python 回退；需实测 |
+| pydantic | ≥2.12 | C/E | 本身纯 Python，但 `pydantic-core` 是 Rust；iOS 无现成 Wheel |
+| pydantic-settings | ≥2.2.1 | A | 纯 Python；依赖 pydantic |
+| python-dotenv | 1.0.1 | A | 纯 Python |
+| PyYAML | ≥6.0.3 | B/C | 有 C 加速但可纯 Python；iOS 无最新 Wheel，可尝试 fallback |
+| jinja2 | ≥3.1.0 | A | 纯 Python；依赖 MarkupSafe |
+| python-multipart | 0.0.6 | A | 纯 Python |
+| requests | 2.31.0 | A | 纯 Python |
+| httpx | 0.27.0 | A | 纯 Python；SSE/HTTP 客户端 |
+| cryptography | ≥41.0 | C | Rust 扩展；PyPI 最新无 iOS Wheel；插件 Ed25519 验签依赖；需交叉编译或原生桥 |
+| pymupdf | ≥1.24.0 | C/D | C/MuPDF；无 iOS Wheel；Android 也避开了它（用 pdfminer/PDFBox）；iOS 建议 PDFKit 桥 + pdfminer 文本 |
+| pdfplumber | ≥0.11.0 | B | 纯 Python + Pillow/pdfminer；本身无原生扩展 |
+| PyPDF2 | ≥3.0.0 | A | 纯 Python |
+| python-docx | ≥1.0.0 | C | 依赖 lxml（C）；lxml 无 iOS Wheel，需交叉编译或原生 XML 桥 |
+| Pillow | ≥10.0.0 | B | PyPI **已有 cp313 iOS arm64/iphonesimulator Wheel**（13.0.0） |
+| chromadb | ≥0.5.0 | C/D | 含 Rust 扩展、onnxruntime、tokenizers 等；Android 已改为原生 ONNX + FTS5；iOS 需同样替代 |
+| fastembed | ≥0.4.0 | C/D | onnxruntime + tokenizers + numpy；无 iOS Wheel；Android 未使用 |
+| tina-python | 0.7.4 | A | 纯 Python；依赖 httpx/python-dotenv |
+| sherpa-onnx | 2.0.4 | C/D | C++ 原生；无 iOS Python Wheel；Android 当前未安装；ASR 需原生桥或明确降级 |
+| soundfile | 0.14.0 | C/D | cffi + libsndfile；无 iOS Wheel；可评估 AVFoundation/原生桥 |
+| fsrs | 6.3.4 | A | 本机安装未见原生 `.so/.pyd`；按纯 Python 处理，仍需 iOS 实测 |
+
+### 3.1 关键传递依赖
+
+| 依赖 | 来源 | 分类 | 说明 |
+|---|---|---|---|
+| pydantic-core | pydantic | C | Rust；iOS 无 Wheel；**Phase 3 首要阻塞** |
+| starlette | fastapi | A | 纯 Python |
+| anyio | fastapi/httpx | A | 纯 Python |
+| h11 | uvicorn | A | 纯 Python（优先 http=h11） |
+| greenlet | sqlalchemy | C | iOS 无 Wheel；若走纯同步 SQLAlchemy 可评估不需要，需实际 import 验证 |
+| MarkupSafe | jinja2 | B | PyPI 已有 cp313 iOS Wheel（3.0.4） |
+| lxml | python-docx | C | 无 iOS Wheel；需交叉编译或原生 XML |
+| numpy | chromadb/fastembed/OnnxVectorStore | C | iOS 无最新 Wheel；若保留语义检索需构建或原生桥 |
+| onnxruntime | chromadb/fastembed | C/D | 无 iOS Python Wheel；iOS 原生 ONNX Runtime 可行 |
+| tokenizers | fastembed | C | Rust；无 iOS Wheel |
+| chromadb-rust-bindings | chromadb | C | Rust；无 iOS Wheel |
+| cffi / pycparser | soundfile | C | cffi 原生；iOS 需构建或绕过 |
+| orjson / hnswlib / posthog / opentelemetry 等 | chromadb 传递 | C/E | 需按实际安装树逐个核对；Android 已通过不安装 chromadb 避开 |
+
+## 4. 与 Android 的差异（需要决策）
+
+`android-probe/app/build.gradle` 当前 pip 列表与 `backend/requirements.txt` 明显不同：
+
+| 项 | Android build.gradle | 当前 backend requirements |
+|---|---|---|
+| fastapi | 0.109.0 | 0.165.1 |
+| uvicorn | 0.27.0 | 0.54.0 |
+| pydantic | **1.10.17** | **≥2.12** |
+| sqlalchemy | 2.0.36 | 2.0.25 |
+| 原生扩展 | 未装 pydantic-core / cryptography / pymupdf / chromadb / fastembed / onnxruntime / sherpa-onnx | 安装多项 |
+| PDF | pdfminer.six + PDFBox | PyMuPDF + pdfplumber + pdfminer |
+| 检索 | Kotlin ONNX + SQLite FTS5 | chromadb + fastembed |
+
+当前 `backend/src/schemas/ai.py` 直接 `from pydantic import ConfigDict`，`api/chat.py`
+等使用 `model_dump()`，因此 **Pydantic 1.10 与当前 backend 代码不兼容**。
+iOS 不能假设“Android 的锁版本可以直接拿来用”；Phase 3 前需二选一：
+
+1. **升级/保持 Pydantic v2，交叉编译 `pydantic-core`（推荐，保持当前业务代码）**；
+2. 以 Android 的纯 Python Pydantic v1 为基线，但要同时调整当前 backend 代码并验证 Android/桌面，属于额外业务改动。
+
+在未完成 Phase 3 依赖构建前，**不得把 Pydantic v2 业务代码直接装入 iOS**，也不得静默删除 Pydantic 模型校验。
+
+## 5. 原生能力的映射建议
+
+| 现有能力 | Android 实现 | iOS 建议 |
+|---|---|---|
+| ONNX 嵌入 | `OnnxEmbedder.kt` + `embedder.py`（Chaquopy） | ONNX Runtime iOS 原生 SDK + Swift/ObjC 桥；Python 通过 C 扩展/桥调用 |
+| PDF 文本 | `pdfminer.six`（Android 分支） | 保留 pdfminer.six；可选 PDFKit 提取 |
+| PDF 图片/版面 | `PdfImageExtractor.kt` + PDFBox | PDFKit/CoreGraphics 原生提取，暴露同样 JSON 结构给 Python |
+| 向量检索 | `OnnxVectorStore` + SQLite FTS5 | 首选同一 FTS5 + 原生 ONNX 桥；若 FTS5 不可用需验证 Python sqlite3 编译选项 |
+| ASR | 当前 Android 未装 sherpa-onnx | 需单独验证 sherpa-onnx iOS 原生；若不可用，应明确产品降级并登记，不能静默删功能 |
+| 文档解析（MinerU） | Android 上不启用 MinerU | 保留现有 `mineru` 平台分支，云端 OCR 可继续走 zhixu 网关 |
+| 安全/Ed25519 | cryptography（Android 未装） | 若 iOS 保留插件市场验签，需交叉编译 cryptography 或使用原生 CryptoKit 桥（接口需验证） |
+
+## 6. Phase 2 结论与下一步
+
+- **已可做**：`Python.xcframework`、标准库 HTTP、WKWebView 同源加载、
+  `sqlite3/ssl/asyncio/threading/socket` 等 8 个模块的 iOS 模拟器冒烟测试。
+- **下一步（Phase 3）**：先尝试在 macOS CI 中用 `cibuildwheel` / Briefcase 的
+  iOS 支持构建 `pydantic-core`；如果失败，再评估 Pydantic v1 基线或原生桥。
+  没有验证结果前，不把 FastAPI 业务代码接入 iOS 运行时。
+- **尚未验证**：真机 ARM64 运行、App Store 签名/公证、iOS 后台/内存回收、
+  WKWebView 文件上传、Cookie/SSE、插件和外部插件平台策略。

@@ -177,3 +177,8 @@ data/*.db.pre-multiuser.bak
 docs/ssh_key/
 *.pem
 
+
+# iOS Runtime PoC generated/downloaded artifacts
+.build/
+ios/runtime-poc/Python.xcframework/
+ios/runtime-poc/PythonRuntimePoC.xcodeproj/

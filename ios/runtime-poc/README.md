@@ -1,0 +1,67 @@
+# 知拾 iOS Runtime PoC（Phase 2）
+
+这是 iOS 本地 Python 运行时的**独立最小验证工程**：不引入完整业务代码，只验证：
+
+- `Python.xcframework` 是否能在 iOS 模拟器/ARM64 设备上链接并嵌入；
+- 用 `PyConfig` 初始化 CPython，模块搜索路径指向 App 的 `python/` 和 `app/`；
+- Python 后端在**独立工作线程**运行，stdout/stderr 接入原生日志；
+- Python 标准库 HTTP 服务监听 `127.0.0.1:17777`；
+- WKWebView 加载该本地服务页面，并通过 JS 回写 `webview_loaded` 状态；
+- 8 个标准库模块：`asyncio / threading / socket / sqlite3 / ssl / hashlib / json / pathlib`。
+
+> 这不是最终 iOS App，也不包含 FastAPI/Pydantic/ONNX/PDF/ASR。
+> Phase 3 及之后的依赖路线见 [依赖兼容性报告](../../docs/ios/DEPENDENCY_COMPATIBILITY.md)。
+
+## 文件
+
+```text
+ios/runtime-poc/
+  project.yml                         XcodeGen 工程定义
+  PythonRuntimePoC/
+    AppDelegate.swift                 UIWindow + WKWebView + 健康检查 + 兜底状态
+    PythonRuntime.h/.m                独立 PythonRuntime 模块（PyConfig / 线程 / 日志）
+    main.swift                        UIKit 入口
+    Info.plist                        仅本地 ATS 例外
+  app/server.py                       Python 标准库 HTTP 服务（Phase 2）
+  app_packages/                       Phase 3 第三方依赖的安装目标（当前为空）
+  scripts/prepare.sh                  下载固定版本 XCframework + 生成工程
+```
+
+`Python.xcframework`、`.xcodeproj`、`build/` 不入库；由脚本和 CI 生成。
+
+## 本地 macOS 构建
+
+前置：Xcode、`xcodegen`（`brew install xcodegen`）。
+
+```bash
+bash ios/runtime-poc/scripts/prepare.sh
+cd ios/runtime-poc
+xcodebuild -project PythonRuntimePoC.xcodeproj -scheme PythonRuntimePoC \
+  -configuration Debug -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+```
+
+## CI
+
+工作流：`.github/workflows/ios-runtime-poc.yml`（`macos-15`）。
+
+步骤如下：
+
+1. 下载并校验 `Python-Apple-support 3.13-b20`（SHA256 固定）；
+2. 生成 Xcode 工程；
+3. 构建模拟器 App；
+4. 在 iPhone 模拟器安装并启动，轮询 `http://127.0.0.1:17777/health`；
+5. 调 `/api/modules` 断言 8 个标准库模块都可用；
+6. 轮询 `/api/state` 直到 `webview_loaded=true`，证明 WKWebView 确实加载了 Python 服务页面并执行了 JS；
+7. 构建 ARM64 真机（`generic/platform=iOS`，`CODE_SIGNING_ALLOWED=NO`）做编译检查。
+
+**CI 只证明模拟器运行 + 真机编译，不等于真机运行/签名/App Store 通过。**
+
+## 已知限制（Phase 2）
+
+- 尚未接 Capacitor/正式 iOS 工程；当前用原生 WKWebView 验证最小闭环。
+- 未实现后台/前台、内存警告、WebView 内容进程重建等生命周期；Phase 7。
+- 未实现 FastAPI/Pydantic/SQLite FTS5/ONNX/PDF/ASR；这些依赖的 iOS 兼容性见报告。
+- 未实现文件上传、Cookie/SSE、插件、同步、登录和真实前端页面。
+- `AppDelegate` 仅在启动时启动一次 Python；重复启动由 `PythonRuntime` 保证一次。

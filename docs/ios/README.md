@@ -1,0 +1,43 @@
+# 竹渐 iOS 本地 Python 运行时
+
+> 目标：在 iOS App 内嵌 CPython，运行本地 FastAPI/Uvicorn，通过
+> `http://127.0.0.1` 与 WKWebView 同源通信；不依赖远程后端作为正常运行必要条件。
+
+## 当前进度
+
+| 阶段 | 状态 |
+|---|---|
+| Phase 1 项目分析 / 依赖兼容性报告 | 已完成（静态分析 + PyPI 元数据） |
+| Phase 2 最小 CPython + 标准库 HTTP + WKWebView PoC | 代码与 macOS CI 已提交，等待 CI 验证 |
+| Phase 3 FastAPI + Uvicorn | 未开始；**pydantic-core 等原生依赖是阻塞** |
+| Phase 4 Python 依赖打包 | 未开始 |
+| Phase 5 接入现有项目 / Capacitor | 未开始 |
+| Phase 6 文件系统适配 | 设计已记录，未接入 |
+| Phase 7 生命周期与性能 | 未开始 |
+| Phase 8 自动化构建 | Phase 2 CI 已建（模拟器 + ARM64 编译检查） |
+
+## 文档
+
+- [依赖兼容性报告](./DEPENDENCY_COMPATIBILITY.md)
+- [Phase 2 PoC 说明](../../ios/runtime-poc/README.md)
+- [Phase 2 构建工作流](../../.github/workflows/ios-runtime-poc.yml)
+
+## 已确认的架构结论
+
+1. 运行时使用 BeeWare `Python-Apple-support` 3.13-b20（CPython 3.13.18），
+   与 Android Chaquopy 的 Python 3.13 主版本一致。
+2. 现有 backend 的 FastAPI 0.165 / Pydantic ≥2.12 与 Android 当前锁的
+   FastAPI 0.109 / Pydantic 1.10 不一致；iOS 不能直接沿用 Android 的锁版本。
+3. `pydantic-core`（Rust）、`cryptography`、`lxml`、`PyMuPDF`、`onnxruntime`、
+   `sherpa-onnx` 等没有现成 iOS Python Wheel。可行路线是 iOS 原生桥
+   （参考 Android 的 Kotlin ONNX/PDFBox），或在 CI 里交叉编译。
+4. Phase 2 不引入任何第三方 Python 包，先验证 CPython 嵌入、回环 HTTP、
+   WKWebView 同源加载和 8 个标准库模块。
+
+## 必须保持的约束
+
+- 不通过 subprocess 启动 Python；解释器在同一进程且只初始化一次。
+- 后端只监听 `127.0.0.1`，不得监听 `0.0.0.0`。
+- 数据库、用户资料和运行时生成数据放 Application Support，不写 App Bundle。
+- 不为了编译通过删除现有功能；无法移植的能力要显式记录，不得静默降级。
+- 模拟器通过 ≠ 真机通过 ≠ App Store 审核通过。

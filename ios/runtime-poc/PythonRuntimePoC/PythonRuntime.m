@@ -1,0 +1,193 @@
+#import "PythonRuntime.h"
+
+#import <Python/Python.h>
+#import <os/log.h>
+#import <unistd.h>
+
+@interface PythonRuntime ()
+@property (nonatomic, readwrite, getter=isStarted) BOOL started;
+@property (nonatomic, strong) NSThread *pythonThread;
+@property (nonatomic, strong, nullable) NSPipe *logPipe;
+@property (nonatomic, copy, nullable) void (^logHandler)(NSString *line);
+@end
+
+@implementation PythonRuntime
+
++ (instancetype)shared {
+    static PythonRuntime *instance;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[self alloc] init];
+    });
+    return instance;
+}
+
+- (void)appendLog:(NSString *)line {
+    if (line.length == 0) return;
+    os_log_t logger = os_log_create("com.zhishi.runtimepoc", "python");
+    os_log_info(logger, "%{public}@", line);
+    if (self.logHandler) {
+        self.logHandler(line);
+    }
+}
+
+- (void)installStdioPipe {
+    NSPipe *pipe = [NSPipe pipe];
+    self.logPipe = pipe;
+    // Python 的 print() / logging 走 fd 1/2；重定向到管道后接到原生日志。
+    dup2(pipe.fileHandleForWriting.fileDescriptor, STDOUT_FILENO);
+    dup2(pipe.fileHandleForWriting.fileDescriptor, STDERR_FILENO);
+    __weak typeof(self) weakSelf = self;
+    pipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle) {
+        NSData *data = handle.availableData;
+        if (data.length == 0) return;
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (text.length == 0) return;
+        for (NSString *line in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            if (line.length > 0) [weakSelf appendLog:line];
+        }
+    };
+}
+
+- (void)startWithResourcePath:(NSString *)resourcePath
+                       dataDir:(NSString *)dataDir
+                          port:(NSInteger)port
+                    logHandler:(void (^ _Nullable)(NSString *line))logHandler {
+    @synchronized (self) {
+        if (self.started) return;
+        self.started = YES;
+        self.logHandler = logHandler;
+    }
+    [self installStdioPipe];
+    self.pythonThread = [[NSThread alloc] initWithTarget:self
+                                                 selector:@selector(runPython:)
+                                                   object:@{
+                                                       @"resourcePath": resourcePath ?: @"",
+                                                       @"dataDir": dataDir ?: @"",
+                                                       @"port": @(port),
+                                                   }];
+    self.pythonThread.name = @"zhishi-python-runtime";
+    self.pythonThread.qualityOfService = NSQualityOfServiceUserInitiated;
+    [self.pythonThread start];
+}
+
+- (void)runPython:(NSDictionary *)args {
+    @autoreleasepool {
+        NSString *resourcePath = args[@"resourcePath"] ?: @"";
+        NSString *dataDir = args[@"dataDir"] ?: @"";
+        NSInteger port = [args[@"port"] integerValue] ?: 17777;
+        NSString *pythonHome = [resourcePath stringByAppendingPathComponent:@"python"];
+        NSString *appPath = [resourcePath stringByAppendingPathComponent:@"app"];
+
+        setenv("ZHISHI_IOS", "1", 1);
+        setenv("ZHISHI_IOS_DATA", dataDir.fileSystemRepresentation, 1);
+        setenv("ZHISHI_IOS_PORT", [@(port) stringValue].UTF8String, 1);
+        setenv("PYTHONUNBUFFERED", "1", 1);
+        setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
+        setenv("NO_COLOR", "1", 1);
+
+        PyPreConfig preconfig;
+        PyPreConfig_InitPythonConfig(&preconfig);
+        preconfig.utf8_mode = 1;
+
+        PyConfig config;
+        PyConfig_InitPythonConfig(&config);
+        config.buffered_stdio = 0;
+        config.write_bytecode = 0;
+        // 后端跑在独立工作线程，不抢主线程的信号处理器。
+        config.install_signal_handlers = 0;
+        config.parse_argv = 0;
+
+        PyStatus status = Py_PreInitialize(&preconfig);
+        if (PyStatus_Exception(status)) {
+            [self appendLog:[NSString stringWithFormat:@"Python pre-init failed: %s", status.err_msg ?: "unknown"]];
+            PyConfig_Clear(&config);
+            return;
+        }
+
+        wchar_t *wHome = Py_DecodeLocale(pythonHome.fileSystemRepresentation, NULL);
+        if (wHome == NULL) {
+            [self appendLog:@"Python home path decode failed"];
+            PyConfig_Clear(&config);
+            return;
+        }
+        status = PyConfig_SetString(&config, &config.home, wHome);
+        PyMem_RawFree(wHome);
+        if (PyStatus_Exception(status)) {
+            [self appendLog:[NSString stringWithFormat:@"Python home setup failed: %s", status.err_msg ?: "unknown"]];
+            PyConfig_Clear(&config);
+            return;
+        }
+
+        status = PyConfig_Read(&config);
+        if (PyStatus_Exception(status)) {
+            [self appendLog:[NSString stringWithFormat:@"Python config read failed: %s", status.err_msg ?: "unknown"]];
+            PyConfig_Clear(&config);
+            return;
+        }
+
+        wchar_t *wApp = Py_DecodeLocale(appPath.fileSystemRepresentation, NULL);
+        if (wApp == NULL) {
+            [self appendLog:@"Python app path decode failed"];
+            PyConfig_Clear(&config);
+            return;
+        }
+        status = PyWideStringList_Insert(&config.module_search_paths, 0, wApp);
+        PyMem_RawFree(wApp);
+        if (PyStatus_Exception(status)) {
+            [self appendLog:[NSString stringWithFormat:@"Python module path setup failed: %s", status.err_msg ?: "unknown"]];
+            PyConfig_Clear(&config);
+            return;
+        }
+
+        char *argv[] = {"PythonRuntimePoC"};
+        status = PyConfig_SetBytesArgv(&config, 1, argv);
+        if (PyStatus_Exception(status)) {
+            [self appendLog:[NSString stringWithFormat:@"Python argv setup failed: %s", status.err_msg ?: "unknown"]];
+            PyConfig_Clear(&config);
+            return;
+        }
+
+        status = Py_InitializeFromConfig(&config);
+        PyConfig_Clear(&config);
+        if (PyStatus_Exception(status)) {
+            [self appendLog:[NSString stringWithFormat:@"Python init failed: %s", status.err_msg ?: "unknown"]];
+            return;
+        }
+
+        [self appendLog:[NSString stringWithFormat:@"Python initialized: %s", Py_GetVersion()]];
+
+        PyObject *server = PyImport_ImportModule("server");
+        if (server == NULL) {
+            PyErr_Print();
+            [self appendLog:@"Import server.py failed"];
+            PyEval_SaveThread();
+            return;
+        }
+        PyObject *result = PyObject_CallMethod(server, "start_in_thread", NULL);
+        if (result == NULL) {
+            PyErr_Print();
+            [self appendLog:@"server.start_in_thread() failed"];
+        } else {
+            PyObject *repr = PyObject_Repr(result);
+            if (repr != NULL) {
+                const char *utf8 = PyUnicode_AsUTF8(repr);
+                if (utf8 != NULL) {
+                    [self appendLog:[NSString stringWithFormat:@"server.start_in_thread() -> %s", utf8]];
+                }
+                Py_DECREF(repr);
+            }
+            Py_DECREF(result);
+        }
+        Py_DECREF(server);
+
+        // 释放 GIL，让 server.py 里的 Python 线程（HTTP 服务）继续执行。
+        // 该 NSThread 保持存活直到进程退出；iOS 上不主动 finalize 解释器。
+        PyEval_SaveThread();
+        while (YES) {
+            [NSThread sleepForTimeInterval:1.0];
+        }
+    }
+}
+
+@end

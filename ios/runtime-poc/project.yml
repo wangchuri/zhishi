@@ -1,0 +1,63 @@
+name: PythonRuntimePoC
+options:
+  bundleIdPrefix: com.zhishi
+  deploymentTarget:
+    iOS: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_BITCODE: "NO"
+    DEVELOPMENT_TEAM: ""
+schemes:
+  PythonRuntimePoC:
+    build:
+      targets:
+        PythonRuntimePoC: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+targets:
+  PythonRuntimePoC:
+    type: application
+    platform: iOS
+    sources:
+      - path: PythonRuntimePoC
+        excludes:
+          - Info.plist
+    dependencies:
+      - framework: Python.xcframework
+        embed: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.zhishi.runtimepoc
+        PRODUCT_NAME: PythonRuntimePoC
+        INFOPLIST_FILE: PythonRuntimePoC/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
+        SWIFT_OBJC_BRIDGING_HEADER: PythonRuntimePoC/PythonRuntimePoC-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(BUILT_PRODUCTS_DIR)/Python.framework/Headers"
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: "NO"
+    postBuildScripts:
+      - name: Install Python runtime and app modules
+        basedOnDependencyAnalysis: false
+        script: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          APP="$CODESIGNING_FOLDER_PATH"
+          if [ -z "$APP" ] || [ ! -d "$APP" ]; then
+            echo "CODESIGNING_FOLDER_PATH is not an app bundle: $APP" >&2
+            exit 1
+          fi
+          # app/ 与 app_packages/ 是普通资源目录，不参与 Swift 编译。
+          rm -rf "$APP/app" "$APP/app_packages"
+          cp -R "$PROJECT_DIR/app" "$APP/app"
+          cp -R "$PROJECT_DIR/app_packages" "$APP/app_packages"
+          source "$PROJECT_DIR/Python.xcframework/build/utils.sh"
+          install_python "Python.xcframework" app
+          install_site_packages "Python.xcframework" app_packages
+          echo "Installed Python resources into $APP/python"
