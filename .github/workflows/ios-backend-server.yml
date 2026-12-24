@@ -88,14 +88,14 @@ jobs:
           python3 -m compileall -q -f --invalidation-mode unchecked-hash ios/runtime-poc/fastapi_app
           echo "pyc files: $(find ios/runtime-poc/fastapi_app -name '*.pyc' | wc -l | tr -d ' ')"
 
-      - name: Build BackendServerPoC simulator app
+      - name: Build BackendServerPoC simulator app (Release A/B)
         run: |
           set -o pipefail
           cd ios/runtime-poc
           xcodebuild \
             -project PythonRuntimePoC.xcodeproj \
             -scheme BackendServerPoC \
-            -configuration Debug \
+            -configuration Release \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build-backend-server \
@@ -108,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           cd ios/runtime-poc
-          APP="build-backend-server/Build/Products/Debug-iphonesimulator/BackendServerPoC.app"
+          APP="build-backend-server/Build/Products/Release-iphonesimulator/BackendServerPoC.app"
           test -d "$APP"
           UDID=$(xcrun simctl list devices available -j | python3 -c '
           import json, sys
