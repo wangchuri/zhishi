@@ -52,7 +52,7 @@ jobs:
           CIBW_BUILD: "cp313-ios_*"
           CIBW_ARCHS_IOS: "arm64_iphoneos x86_64_iphonesimulator"
           CIBW_XBUILD_TOOLS_IOS: "cargo rustc rustup"
-          CIBW_BEFORE_ALL_IOS: "rustup target add aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios"
+          CIBW_BEFORE_ALL_IOS: "rustup target add aarch64-apple-ios x86_64-apple-ios"
           CIBW_BEFORE_BUILD_IOS: "rustc --version && cargo --version && python --version"
           CIBW_BUILD_FRONTEND: "build"
           CIBW_TEST_SKIP: "*"
