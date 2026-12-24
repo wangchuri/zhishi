@@ -25,6 +25,7 @@
 - [Phase 5 真实 backend/前端验收](./PHASE5_SERVER_ACCEPTANCE.md)（真实 `src.main:app`、73 routes、真实前端、auth/Cookie/CSRF）
 - [Phase 5 真实业务接口验收](./PHASE5_BUSINESS_ACCEPTANCE.md)（English 复习/FSRS、KB FTS5、PDF 文本降级与降级说明）
 - [Phase 7 启动性能与生命周期（第一轮）](./PHASE7_PERFORMANCE_LIFECYCLE.md)（计时、pyc 预编译、生命周期 handler）
+- [回归验证记录](./REGRESSION.md)（后端全量 1316 passed / 1 skipped；Android/desktop 分支保持说明）
 - [iOS Wheel 构建实验](../../ios/wheels/README.md)
 - [Phase 2/3 PoC 说明](../../ios/runtime-poc/README.md)
 - [Phase 2 构建工作流](../../.github/workflows/ios-runtime-poc.yml)

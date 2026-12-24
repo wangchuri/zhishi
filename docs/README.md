@@ -145,4 +145,5 @@ docs/
 - [ios/PHASE5_SERVER_ACCEPTANCE.md](./ios/PHASE5_SERVER_ACCEPTANCE.md)：Phase 5 真实 backend + 真实前端模拟器验收记录。
 - [ios/PHASE5_BUSINESS_ACCEPTANCE.md](./ios/PHASE5_BUSINESS_ACCEPTANCE.md)：Phase 5 真实业务 API（English/FSRS、KB FTS5）与 iOS 降级记录。
 - [ios/PHASE7_PERFORMANCE_LIFECYCLE.md](./ios/PHASE7_PERFORMANCE_LIFECYCLE.md)：Phase 7 启动计时/预编译/生命周期第一轮记录。
+- [ios/REGRESSION.md](./ios/REGRESSION.md)：后端全量测试 1316 passed / 1 skipped 与 Android/desktop 回归边界。
 - [ios/runtime-poc/README.md](../ios/runtime-poc/README.md)：Phase 2 PoC 与 CI 说明。
