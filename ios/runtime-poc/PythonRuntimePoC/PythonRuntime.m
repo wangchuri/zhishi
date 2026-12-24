@@ -181,9 +181,39 @@
         }
 
         [self appendLog:[NSString stringWithFormat:@"Python initialized: %s", Py_GetVersion()]];
+        [self appendLog:[NSString stringWithFormat:@"server.py exists=%d appPath=%@", [[NSFileManager defaultManager] fileExistsAtPath:[appPath stringByAppendingPathComponent:@"server.py"]] ? 1 : 0, appPath]];
+        PyObject *sysPath = PySys_GetObject("path");
+        if (sysPath != NULL) {
+            PyObject *sysPathRepr = PyObject_Repr(sysPath);
+            if (sysPathRepr != NULL) {
+                const char *pathUtf8 = PyUnicode_AsUTF8(sysPathRepr);
+                if (pathUtf8 != NULL) {
+                    [self appendLog:[NSString stringWithFormat:@"sys.path=%@", [NSString stringWithUTF8String:pathUtf8] ?: @"(invalid)"]];
+                }
+                Py_DECREF(sysPathRepr);
+            }
+        }
 
         PyObject *server = PyImport_ImportModule("server");
         if (server == NULL) {
+            PyObject *excType = NULL;
+            PyObject *excValue = NULL;
+            PyObject *excTraceback = NULL;
+            PyErr_Fetch(&excType, &excValue, &excTraceback);
+            PyErr_NormalizeException(&excType, &excValue, &excTraceback);
+            if (excValue != NULL) {
+                PyObject *excStr = PyObject_Str(excValue);
+                if (excStr != NULL) {
+                    const char *excUtf8 = PyUnicode_AsUTF8(excStr);
+                    if (excUtf8 != NULL) {
+                        [self appendLog:[NSString stringWithFormat:@"Import exception: %s", [NSString stringWithUTF8String:excUtf8] ?: @"(invalid)"]];
+                    }
+                    Py_DECREF(excStr);
+                }
+            }
+            Py_XDECREF(excType);
+            Py_XDECREF(excValue);
+            Py_XDECREF(excTraceback);
             PyErr_Print();
             [self appendLog:@"Import server.py failed"];
             PyEval_SaveThread();
