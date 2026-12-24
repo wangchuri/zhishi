@@ -58,6 +58,10 @@ targets:
           rm -rf "$APP/app" "$APP/app_packages"
           cp -R "$PROJECT_DIR/app" "$APP/app"
           cp -R "$PROJECT_DIR/app_packages" "$APP/app_packages"
+          # utils.sh 在 process_dylibs 里会用这两个变量做 ad-hoc codesign；
+          # 无签名 CI 构建时 Xcode 不会提供它们，补成 ad-hoc（"-"）。
+          export EXPANDED_CODE_SIGN_IDENTITY_NAME="${EXPANDED_CODE_SIGN_IDENTITY_NAME:--}"
+          export EXPANDED_CODE_SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:--}"
           source "$PROJECT_DIR/Python.xcframework/build/utils.sh"
           install_python "Python.xcframework" app
           install_site_packages "Python.xcframework" app_packages
