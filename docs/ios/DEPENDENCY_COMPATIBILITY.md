@@ -12,9 +12,14 @@
   arm64/x86_64 模拟器），与 Android Chaquopy 的 Python 3.13 主版本一致。
 - **Phase 2 标准库 HTTP PoC 可独立验证**：不依赖第三方包，只用
   `asyncio / threading / socket / sqlite3 / ssl / hashlib / json / pathlib`。
-- **完整 FastAPI 业务直接搬运存在硬阻塞**：`pydantic-core`（Rust）等
-  原生扩展没有 iOS Wheel；`cryptography`、`lxml`、`PyMuPDF`、`onnxruntime`、
-  `sherpa-onnx` 也没有 iOS Python Wheel。
+- **FastAPI 最小栈已可在 iOS 上运行**：Phase 3 用 PySwift/BeeWare 的
+  `pydantic_core 2.46.4` iOS wheel + `pydantic 2.13.4` 跑通 FastAPI/Uvicorn/
+  Pydantic v2/上传/SSE/HTTPS/SQLite（模拟器，见 PHASE3_ACCEPTANCE.md）。
+  自建 `pydantic-core 2.50.5` 正在 `ios/wheels/` 实验中。
+- **完整 backend 仍有导入/打包阻塞**：`lxml`、`PyMuPDF`、`onnxruntime`、
+  `tokenizers`、`chromadb`、`fastembed`、`sherpa-onnx`、`soundfile` 没有核对到
+  现成 iOS Wheel；`cryptography`、`numpy`、`greenlet`、`sqlalchemy`、`cffi`
+  在 PySwift 索引有 iOS wheel（尚未逐个实测）。
 - **Android 与当前 backend 的依赖并不一致**：Android `build.gradle` 使用
   FastAPI 0.109 / Pydantic 1.10，而当前 `backend/requirements.txt` 使用
   FastAPI 0.165 / Pydantic ≥2.12（代码中已有 `ConfigDict`、`model_dump`）。
@@ -63,20 +68,20 @@
 |---|---|---|---|
 | fastapi | 0.165.1 | A | 纯 Python；依赖 pydantic、starlette |
 | uvicorn | 0.54.0 | A | 纯 Python；用 `workers=1, loop=asyncio, http=h11, reload=False` |
-| sqlalchemy | 2.0.25 | B/C | 主包纯 Python；`cyextension` 有原生加速，可走纯 Python 回退；需实测 |
-| pydantic | ≥2.12 | C/E | 本身纯 Python，但 `pydantic-core` 是 Rust；iOS 无现成 Wheel |
+| sqlalchemy | 2.0.25 | B | PySwift 索引有 2.0.49 cp313 iOS wheel；主包也支持纯 Python 回退；尚未接入测试 |
+| pydantic | ≥2.12 | B | 本身纯 Python；iOS 用 `pydantic==2.13.4` + `pydantic-core==2.46.4` 的 PySwift iOS wheel 已跑通（Phase 3）；当前桌面 2.14.4/2.50.5 仍需自建 |
 | pydantic-settings | ≥2.2.1 | A | 纯 Python；依赖 pydantic |
 | python-dotenv | 1.0.1 | A | 纯 Python |
-| PyYAML | ≥6.0.3 | B/C | 有 C 加速但可纯 Python；iOS 无最新 Wheel，可尝试 fallback |
+| PyYAML | ≥6.0.3 | A/B | 有 C 加速但可纯 Python；PySwift 索引未找到，需验证纯 Python fallback 或自建 |
 | jinja2 | ≥3.1.0 | A | 纯 Python；依赖 MarkupSafe |
 | python-multipart | 0.0.6 | A | 纯 Python |
 | requests | 2.31.0 | A | 纯 Python |
 | httpx | 0.27.0 | A | 纯 Python；SSE/HTTP 客户端 |
-| cryptography | ≥41.0 | C | Rust 扩展；PyPI 最新无 iOS Wheel；插件 Ed25519 验签依赖；需交叉编译或原生桥 |
+| cryptography | ≥41.0 | B/C | PyPI 最新无 iOS Wheel；PySwift 索引有 48.0.0 cp313 abi3 iOS wheel；插件 Ed25519 验签依赖，需固定 SHA 并实测 |
 | pymupdf | ≥1.24.0 | C/D | C/MuPDF；无 iOS Wheel；Android 也避开了它（用 pdfminer/PDFBox）；iOS 建议 PDFKit 桥 + pdfminer 文本 |
 | pdfplumber | ≥0.11.0 | B | 纯 Python + Pillow/pdfminer；本身无原生扩展 |
 | PyPDF2 | ≥3.0.0 | A | 纯 Python |
-| python-docx | ≥1.0.0 | C | 依赖 lxml（C）；lxml 无 iOS Wheel，需交叉编译或原生 XML 桥 |
+| python-docx | ≥1.0.0 | C | 依赖 lxml（C）；PySwift/PyPI 均未核对到 lxml iOS Wheel，需交叉编译或原生 XML 桥 |
 | Pillow | ≥10.0.0 | B | PyPI **已有 cp313 iOS arm64/iphonesimulator Wheel**（13.0.0） |
 | chromadb | ≥0.5.0 | C/D | 含 Rust 扩展、onnxruntime、tokenizers 等；Android 已改为原生 ONNX + FTS5；iOS 需同样替代 |
 | fastembed | ≥0.4.0 | C/D | onnxruntime + tokenizers + numpy；无 iOS Wheel；Android 未使用 |
@@ -89,15 +94,15 @@
 
 | 依赖 | 来源 | 分类 | 说明 |
 |---|---|---|---|
-| pydantic-core | pydantic | C | Rust；iOS 无 Wheel；**Phase 3 首要阻塞** |
+| pydantic-core | pydantic | B/C | PyPI 无 iOS Wheel；PySwift 有 2.46.4 cp313 iOS wheel（Phase 3 已用）；2.50.5 自建实验见 ios/wheels |
 | starlette | fastapi | A | 纯 Python |
 | anyio | fastapi/httpx | A | 纯 Python |
 | h11 | uvicorn | A | 纯 Python（优先 http=h11） |
 | greenlet | sqlalchemy | C | iOS 无 Wheel；若走纯同步 SQLAlchemy 可评估不需要，需实际 import 验证 |
 | MarkupSafe | jinja2 | B | PyPI 已有 cp313 iOS Wheel（3.0.4） |
-| lxml | python-docx | C | 无 iOS Wheel；需交叉编译或原生 XML |
-| numpy | chromadb/fastembed/OnnxVectorStore | C | iOS 无最新 Wheel；若保留语义检索需构建或原生桥 |
-| onnxruntime | chromadb/fastembed | C/D | 无 iOS Python Wheel；iOS 原生 ONNX Runtime 可行 |
+| lxml | python-docx | C | PyPI/PySwift 均未找到 iOS Wheel；需交叉编译或原生 XML |
+| numpy | chromadb/fastembed/OnnxVectorStore | B | PySwift 索引有 2.4.x cp313 iOS wheel；若保留语义检索仍必须解决 onnxruntime/tokenizers |
+| onnxruntime | chromadb/fastembed | C/D | PyPI/PySwift 均无 iOS Python Wheel；iOS 原生 ONNX Runtime 可行 |
 | tokenizers | fastembed | C | Rust；无 iOS Wheel |
 | chromadb-rust-bindings | chromadb | C | Rust；无 iOS Wheel |
 | cffi / pycparser | soundfile | C | cffi 原生；iOS 需构建或绕过 |
@@ -138,6 +143,23 @@ iOS 不能假设“Android 的锁版本可以直接拿来用”；Phase 3 前需
 | 文档解析（MinerU） | Android 上不启用 MinerU | 保留现有 `mineru` 平台分支，云端 OCR 可继续走 zhixu 网关 |
 | 安全/Ed25519 | cryptography（Android 未装） | 若 iOS 保留插件市场验签，需交叉编译 cryptography 或使用原生 CryptoKit 桥（接口需验证） |
 
+## 5.1 PySwift / BeeWare 移动端 Wheel 索引核对（2026-12-24）
+
+除 PyPI 外，核对了 `https://pypi.anaconda.org/pyswift/simple`（Anaconda `PySwift` channel）：
+
+已找到 cp313 iOS wheel：
+
+- `pydantic_core` 2.46.4（arm64 device / arm64 simulator / x86_64 simulator）——Phase 3 已用
+- `cryptography` 48.0.0（abi3 iOS）——未实测
+- `numpy` 2.4.x（cp313/cp314）——未实测
+- `greenlet` 3.5.x、`sqlalchemy` 2.0.49、`cffi` 2.0.0——未实测
+
+未找到 iOS wheel：`lxml`、`pymupdf`、`onnxruntime`、`tokenizers`、`chromadb`、
+`fastembed`、`sherpa-onnx`、`soundfile`、`pyyaml`。
+
+因此 Python 业务层的大部分依赖已有可达路线，但完整 backend 仍需逐项实测，
+尤其不能假设 `onnxruntime` / `sherpa-onnx` 能通过 Python binding 直接工作。
+
 ## 6. Phase 2 结论与下一步
 
 - **已验证（CI run `51536898048`，2026-12-24）**：Python 3.13.18 在 iPhone 16 Pro /
@@ -151,8 +173,9 @@ iOS 不能假设“Android 的锁版本可以直接拿来用”；Phase 3 前需
     否则会形成“日志→管道→日志”回环；使用 `os_log` + 文件。
   - Python-Apple-support `utils.sh` 的 `$ARCHS` 只接受单架构；模拟器构建按宿主架构，
     设备构建 `ARCHS=arm64`；无签名 CI 需给 `EXPANDED_CODE_SIGN_IDENTITY*` 补 ad-hoc 默认值。
-- **下一步（Phase 3）**：先尝试在 macOS CI 中用 `cibuildwheel` / Briefcase 的
-  iOS 支持构建 `pydantic-core`；如果失败，再评估 Pydantic v1 基线或原生桥。
-  没有验证结果前，不把 FastAPI 业务代码接入 iOS 运行时。
+- **Phase 3 已完成最小验证**：FastAPI 0.165.1 + Starlette 1.11.2 + Pydantic 2.13.4 +
+  pydantic-core 2.46.4 + Uvicorn 0.54.0 在模拟器跑通；上传、SSE、HTTPS 证书校验、
+  SQLite、WKWebView 均通过；ARM64 设备切片可编译。详见 [PHASE3_ACCEPTANCE.md](./PHASE3_ACCEPTANCE.md)。
+  未接入完整 backend；`pydantic-core 2.50.5` 自建实验见 `ios/wheels/`。
 - **尚未验证**：真机 ARM64 运行、App Store 签名/公证、iOS 后台/内存回收、
   WKWebView 文件上传、Cookie/SSE、插件和外部插件平台策略。

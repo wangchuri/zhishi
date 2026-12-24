@@ -9,18 +9,20 @@
 |---|---|
 | Phase 1 项目分析 / 依赖兼容性报告 | 已完成（静态分析 + PyPI 元数据） |
 | Phase 2 最小 CPython + 标准库 HTTP + WKWebView PoC | **已通过 CI**：模拟器运行 + ARM64 编译（run `51536898048`，2026-12-24） |
-| Phase 3 FastAPI + Uvicorn | 未开始；**pydantic-core 等原生依赖是阻塞** |
-| Phase 4 Python 依赖打包 | 未开始 |
+| Phase 3 FastAPI + Uvicorn | **已通过 CI**：模拟器运行 + ARM64 编译（run `51542264084`，2026-12-24）；使用 pydantic 2.13.4 + pydantic-core 2.46.4（PySwift 固定 wheel） |
+| Phase 4 Python 依赖打包 | 部分：已建固定 FastAPI 依赖集、模拟器/真机切片、pydantic-core wheel 校验；完整 backend 依赖未做 |
 | Phase 5 接入现有项目 / Capacitor | 未开始 |
 | Phase 6 文件系统适配 | 设计已记录，未接入 |
 | Phase 7 生命周期与性能 | 未开始 |
-| Phase 8 自动化构建 | Phase 2 CI 已建（模拟器 + ARM64 编译检查） |
+| Phase 8 自动化构建 | Phase 2/3 的 macOS CI 已建（模拟器运行 + ARM64 编译检查）；签名/IPA 未做 |
 
 ## 文档
 
 - [依赖兼容性报告](./DEPENDENCY_COMPATIBILITY.md)
 - [Phase 2 验收记录](./PHASE2_ACCEPTANCE.md)（CI 环境、实测结果、真实错误与修复、未验证项）
-- [Phase 2 PoC 说明](../../ios/runtime-poc/README.md)
+- [Phase 3 验收记录](./PHASE3_ACCEPTANCE.md)（FastAPI / Pydantic v2 / 上传 / SSE / HTTPS / SQLite）
+- [iOS Wheel 构建实验](../../ios/wheels/README.md)
+- [Phase 2/3 PoC 说明](../../ios/runtime-poc/README.md)
 - [Phase 2 构建工作流](../../.github/workflows/ios-runtime-poc.yml)
 
 ## 已确认的架构结论
