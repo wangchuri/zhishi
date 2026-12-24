@@ -94,8 +94,91 @@ def parse_text_bytes(content: bytes, ext: str) -> str:
     return text
 
 
+def _docx_paragraph_text(p) -> str:
+    """Extract text runs from a w:p element using only stdlib ElementTree."""
+    parts: list[str] = []
+    for run in p.iter():
+        tag = (run.tag or "").rsplit("}", 1)[-1]
+        if tag == "t" and run.text:
+            parts.append(run.text)
+        elif tag == "tab":
+            parts.append("\t")
+        elif tag in ("br", "cr"):
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def _parse_docx_stdlib(content: bytes) -> str:
+    """iOS DOCX 文本降级：用 zipfile + ElementTree 读 word/document.xml。
+
+    不依赖 lxml/python-docx；保留段落、Heading 1-3、Title 和简单表格文本，
+    不保留图片、复杂样式、页眉页脚等完整排版。Android/桌面仍走 python-docx。
+    """
+    import xml.etree.ElementTree as ET
+
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            xml_bytes = zf.read("word/document.xml")
+    except KeyError as exc:
+        raise AppError("DOCX 中缺少 word/document.xml", status_code=400, code="BAD_DOCX") from exc
+    root = ET.fromstring(xml_bytes)
+    body = root.find(w + "body")
+    if body is None:
+        return ""
+    lines: list[str] = []
+    for child in list(body):
+        tag = (child.tag or "").rsplit("}", 1)[-1]
+        if tag == "p":
+            text = _docx_paragraph_text(child)
+            if not text:
+                continue
+            style = ""
+            ppr = child.find(w + "pPr")
+            if ppr is not None:
+                pstyle = ppr.find(w + "pStyle")
+                if pstyle is not None:
+                    style = (pstyle.get(w + "val") or "").lower()
+            if style == "title" or style in ("heading1", "heading 1"):
+                lines.append(f"# {text}")
+            elif style in ("heading2", "heading 2"):
+                lines.append(f"## {text}")
+            elif style in ("heading3", "heading 3"):
+                lines.append(f"### {text}")
+            else:
+                lines.append(text)
+        elif tag == "tbl":
+            rows: list[list[str]] = []
+            for tr in child.findall(w + "tr"):
+                cells: list[str] = []
+                for tc in tr.findall(w + "tc"):
+                    cell_text = " ".join(
+                        x for x in (_docx_paragraph_text(p) for p in tc.findall(w + "p")) if x
+                    )
+                    cells.append(cell_text)
+                if cells:
+                    rows.append(cells)
+            table_lines: list[str] = []
+            for ri, row in enumerate(rows):
+                table_lines.append("| " + " | ".join(row) + " |")
+                if ri == 0:
+                    table_lines.append("| " + " | ".join("---" for _ in row) + " |")
+            if table_lines:
+                lines.append("\n".join(table_lines))
+    return "\n\n".join(lines)
+
+
 def parse_docx_bytes(content: bytes) -> str:
     """解析 docx → markdown（段落 + 表格）。"""
+    from ..core.paths import is_ios
+
+    if is_ios():
+        logger.warning(
+            "iOS DOCX：lxml/python-docx 尚未移植，使用 stdlib 提取段落/表格文本"
+            "（标题样式与图片降级，不保留完整排版）"
+        )
+        return _parse_docx_stdlib(content)
+
     from docx import Document
 
     doc = Document(io.BytesIO(content))

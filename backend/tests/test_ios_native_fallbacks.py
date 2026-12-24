@@ -33,3 +33,30 @@ def test_ios_pdf_text_uses_pdfminer_and_images_degrade_explicitly(monkeypatch, t
     assert "Zhishi iOS" in inspection.text
     # 图片提取在 iOS 上明确降级为空，而不是误报图片存在。
     assert parser.extract_pdf_images(content) == {}
+
+
+def test_ios_docx_uses_stdlib_fallback(monkeypatch, tmp_path):
+    monkeypatch.setenv("ZHISHI_IOS", "1")
+    monkeypatch.setenv("ZHISHI_IOS_DATA", str(tmp_path))
+    monkeypatch.delenv("ZHISHI_ANDROID", raising=False)
+    import io
+
+    from docx import Document
+
+    doc = Document()
+    doc.add_heading("Zhishi iOS DOCX", level=1)
+    doc.add_paragraph("Paragraph text from the stdlib DOCX fallback.")
+    table = doc.add_table(rows=2, cols=2)
+    table.cell(0, 0).text = "Name"
+    table.cell(0, 1).text = "Value"
+    table.cell(1, 0).text = "platform"
+    table.cell(1, 1).text = "ios"
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    md = parser.parse_docx_bytes(buf.getvalue())
+    assert "# Zhishi iOS DOCX" in md
+    assert "Paragraph text from the stdlib DOCX fallback." in md
+    assert "| Name | Value |" in md
+    # table rows stay adjacent so markdown renders as one table
+    assert "| --- | --- |\n| platform | ios |" in md
