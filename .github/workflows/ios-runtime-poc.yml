@@ -72,12 +72,9 @@ jobs:
           xcrun simctl boot "$UDID" 2>/dev/null || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          xcrun simctl launch "$UDID" com.zhishi.runtimepoc
+          rm -f /tmp/app-console.log
+          xcrun simctl launch --console-pty "$UDID" com.zhishi.runtimepoc > /tmp/app-console.log 2>&1 &
           sleep 3
-          xcrun simctl spawn "$UDID" log show --info --debug --style compact --last 30s \
-            --predicate 'process == "PythonRuntimePoC"' 2>/dev/null \
-            | grep -E 'ZHISHI_POC|\[Python|Python initialized|Python init|Python pre-init|Python home|Python config|Python argv|Import server|start_in_thread|Traceback|ModuleNotFound|Fatal|Crash|crash' \
-            | tail -80 >&2 || true
           rm -f /tmp/health.json /tmp/modules.json /tmp/state.json
           for i in $(seq 1 60); do
             if curl -fsS --max-time 2 http://127.0.0.1:17777/health > /tmp/health.json 2>/dev/null; then
@@ -87,9 +84,8 @@ jobs:
           done
           if [ ! -s /tmp/health.json ]; then
             echo "ERROR: local Python HTTP server did not become reachable on 127.0.0.1:17777" >&2
-            xcrun simctl spawn "$UDID" log show --info --debug --style compact --last 5m \
-              --predicate 'process == "PythonRuntimePoC"' 2>/dev/null \
-              | grep -E 'ZHISHI_POC|\[Python|Python initialized|Python init|Python pre-init|Python home|Python config|Python argv|Import server|start_in_thread|Traceback|ModuleNotFound|Fatal|Crash|crash' | tail -150 >&2 || true
+            echo "--- app console ---" >&2
+            tail -200 /tmp/app-console.log >&2 || true
             exit 1
           fi
           echo "--- /health ---"; cat /tmp/health.json; echo
@@ -114,8 +110,8 @@ jobs:
             sleep 2
           done
           echo "ERROR: WKWebView did not report loading the local page" >&2
-          xcrun simctl spawn "$UDID" log show --style compact --last 3m \
-            --predicate 'process == "PythonRuntimePoC"' 2>/dev/null | tail -200 >&2 || true
+          echo "--- app console ---" >&2
+          tail -200 /tmp/app-console.log >&2 || true
           exit 1
 
       - name: Build device arm64 (unsigned compile check)
