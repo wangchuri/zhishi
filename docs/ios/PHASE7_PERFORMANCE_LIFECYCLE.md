@@ -1,7 +1,8 @@
 # Phase 7：启动性能与生命周期（第一轮）
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)（成功）
+CI：[iOS Real Backend Server PoC #51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)（成功；含内存采样与 WebView timing）
+首轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)
 分支：`feat/ios-runtime-poc`，提交 `c091bca`
 
 > 这是 Phase 7 的第一轮：加入计时、bytecode 预编译与生命周期 handler。
@@ -75,6 +76,51 @@ python3 -m compileall -q -f --invalidation-mode unchecked-hash ios/runtime-poc/f
 
 **本轮 CI 只验证了代码编译与正常启动**；没有触发后台/前台/内存警告/WebView 终止事件，
 因此这些处理路径尚未得到运行时证据。
+
+## 3.1 第二轮实测：内存与 WebView timing（run 51596361740）
+
+### 启动（同一轮；波动明显）
+
+```json
+{"uptime_seconds":36.4,"routes":73,
+ "boot_ms":{"env":2.1,"backend_import":32103.5,"to_first_health":35555.5},
+ "memory":{"maxrss":200433664,"unit":"bytes"}}
+```
+
+```text
+Python initialized (+840 ms)
+Importing ios_server (+845 ms)
+start_in_thread returned (+35167 ms)
+ZHISHI_POC_HEALTH_READY attempt=70 elapsed_ms=38698
+ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=144015
+ZHISHI_POC_WEBVIEW_TIMING {"dcl_ms":3224,"load_ms":3257,"resources":3,"transfer_bytes":4474617}
+```
+
+- 本轮 `backend_import` 32.1s（上一轮 19.9s），**预编译收益没有被稳定复现**；
+  需要固定 runner/缓存/镜像做 A/B，不能宣称优化已生效。
+- 页面自身很快：DCL 3.2s、load 3.3s、3 个资源、4.47MB；
+  **真正慢的是 WebView 进程启动/调度**：health ready 38.7s → didFinish 144.0s 之间约 105s，
+  而导航 timing 只有 3.2s。下一步需在 `webView.load`、`didStartProvisionalNavigation`
+  与 `didFinish` 之间加时间点，确认是 WKWebView 进程启动还是页面资源等待。
+- 本轮模拟器/运行时版本与前几轮不完全一致（`ps` 显示 iOS 18.6 模拟器 runtime），也增加了抖动。
+
+### 内存（模拟器；单次采样）
+
+| 采样 | 数值 |
+|---|---|
+| `/health` 首次（上传前）`ru_maxrss` | **200,433,664 bytes ≈ 191 MiB** |
+| 上传 TXT+PDF 后 `/health` `ru_maxrss` | **219,197,440 bytes ≈ 209 MiB** |
+| `ps` App 主进程 RSS | 220,384 KB ≈ 215 MiB |
+| `ps` WebKit WebContent RSS | 179,104 KB ≈ 175 MiB |
+| WebKit GPU / Networking RSS | 29,840 KB / 51,096 KB ≈ 29 / 50 MiB |
+
+- App 主进程 + WebContent 约 390 MiB，加上 GPU/Networking 约 470 MiB；
+  **已超过 Android 约 300MB 的参考目标**（iOS 没有这个硬限制，但需要作为优化基线）。
+- 这是 `ps` RSS 单次采样，不是 Instruments/Memory Gauge 峰值；WebView 内存是独立内容进程；
+  未测 PDF 解析/模型推理/后台峰值。`ru_maxrss` 包含已加载的 Python/原生 frameworks，
+  上传后增加约 19MB（不能直接当作解析峰值）。
+- 下一步：`os_proc_available_memory`/mach footprint、Instruments、上传/解析/推理分段峰值，
+  以及减少 WebContent 预缓存（4.47MB / 3 资源中 PWA precache 的影响待核对）。
 
 ## 4. 仍未验证 / 下一步
 
