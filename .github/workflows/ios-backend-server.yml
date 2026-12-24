@@ -393,6 +393,33 @@ jobs:
           grep -E 'ZHISHI_POC_LIFECYCLE|Python initialized|server.start_in_thread' /tmp/backend-runtime.log | tail -20 > /tmp/backend-background-foreground.txt || true
           cat /tmp/backend-background-foreground.txt || true
 
+          echo "--- lifecycle: real simulator memory warning ---"
+          # CoreSimulator delivers a UIKit memory warning when the device's memory_warning_simulation
+          # file mtime is updated (same mechanism as Simulator Debug > Simulate Memory Warning).
+          MEMWARN_FILE="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/var/run/memory_warning_simulation"
+          echo "memory warning file: $MEMWARN_FILE"
+          ls -l "$MEMWARN_FILE" || true
+          touch "$MEMWARN_FILE"
+          MW_OK=0
+          for i in $(seq 1 20); do
+            sleep 1
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE memory_warning' /tmp/backend-runtime.log 2>/dev/null; then MW_OK=1; break; fi
+          done
+          if [ "$MW_OK" != "1" ]; then
+            echo "ERROR: did not observe memory_warning after touching memory_warning_simulation" >&2
+            tail -40 /tmp/backend-runtime.log >&2 || true
+            exit 1
+          fi
+          echo "observed memory warning"
+          INIT_MW=$(grep -c 'Python initialized' /tmp/backend-runtime.log 2>/dev/null || true)
+          test "$INIT_MW" = "1"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-after-memwarning.json
+          grep -E 'ZHISHI_POC_LIFECYCLE|Python initialized|server.start_in_thread' /tmp/backend-runtime.log | tail -20 > /tmp/backend-memory-warning.txt || true
+          cat /tmp/backend-memory-warning.txt || true
+
           echo "--- lifecycle: kill WebContent, expect automatic recovery ---"
           BEFORE=$(grep -c 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null || true)
           echo "WEBVIEW_LOADED count before=$BEFORE"
@@ -477,3 +504,5 @@ jobs:
             /tmp/backend-lifecycle.txt
             /tmp/backend-background-foreground.txt
             /tmp/backend-health-after-bg.json
+            /tmp/backend-memory-warning.txt
+            /tmp/backend-health-after-memwarning.json
