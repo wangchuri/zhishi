@@ -181,6 +181,14 @@
         }
 
         [self appendLog:[NSString stringWithFormat:@"Python initialized: %s", Py_GetVersion()]];
+        // PyConfig.module_search_paths 在 iOS 上实测没有带进 sys.path；
+        // 初始化后显式插入 app 目录，保证 server.py 可导入。
+        PyObject *sysPathList = PySys_GetObject("path");
+        PyObject *appPathObj = PyUnicode_FromString(appPath.fileSystemRepresentation);
+        if (sysPathList != NULL && appPathObj != NULL) {
+            PyList_Insert(sysPathList, 0, appPathObj);
+        }
+        Py_XDECREF(appPathObj);
         [self appendLog:[NSString stringWithFormat:@"server.py exists=%d appPath=%@", [[NSFileManager defaultManager] fileExistsAtPath:[appPath stringByAppendingPathComponent:@"server.py"]] ? 1 : 0, appPath]];
         PyObject *sysPath = PySys_GetObject("path");
         if (sysPath != NULL) {
