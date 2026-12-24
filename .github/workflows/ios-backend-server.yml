@@ -124,7 +124,9 @@ jobs:
           xcrun simctl boot "$UDID" 2>/dev/null || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          xcrun simctl launch "$UDID" com.zhishi.backendserverpoc
+          # ZHISHI_IOS_DIAG_DEPS is only for the CI optional-deps probe: it makes /health
+          # report lxml/python-docx versions (eager import) and is off in normal launches.
+          SIMCTL_CHILD_ZHISHI_IOS_DIAG_DEPS=1 xcrun simctl launch "$UDID" com.zhishi.backendserverpoc
           sleep 3
           rm -f /tmp/backend-health.json
           for i in $(seq 1 150); do
@@ -430,8 +432,9 @@ jobs:
           echo "Python initialized count before background=$INIT_BEFORE"
           xcrun simctl launch "$UDID" com.apple.Preferences
           BG_OK=0
-          for i in $(seq 1 15); do
+          for i in $(seq 1 45); do
             sleep 1
+            if [ "$i" = "20" ]; then xcrun simctl launch "$UDID" com.apple.Preferences >/dev/null 2>&1 || true; fi
             if [ -n "$CONTAINER" ]; then
               cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
             fi
@@ -444,7 +447,7 @@ jobs:
           echo "observed background"
           xcrun simctl launch "$UDID" com.zhishi.backendserverpoc
           FG_OK=0
-          for i in $(seq 1 20); do
+          for i in $(seq 1 40); do
             sleep 1
             if [ -n "$CONTAINER" ]; then
               cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true

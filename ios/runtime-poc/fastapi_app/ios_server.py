@@ -28,7 +28,13 @@ _FIRST_HEALTH_MS = None
 
 
 def _optional_deps() -> dict:
-    """Report optional DOCX/native dependencies without hiding import failures."""
+    """Report optional DOCX/native dependencies without hiding import failures.
+
+    Only when ZHISHI_IOS_DIAG_DEPS=1 (CI smoke): importing lxml/python-docx eagerly
+    otherwise adds startup time/memory even when no DOCX is used.
+    """
+    if os.environ.get("ZHISHI_IOS_DIAG_DEPS") != "1":
+        return {}
     import importlib
 
     out: dict = {}
