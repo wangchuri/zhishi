@@ -325,6 +325,10 @@ jobs:
           PY
           echo "uploads ok: txt=$TXT_ID pdf=$PDF_ID"
 
+          echo "--- memory after uploads (peak RSS + process sample) ---"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-after.json
+          cat /tmp/backend-health-after.json; echo
+
           echo "--- WKWebView loaded real frontend ---"
           CONTAINER=$(xcrun simctl get_app_container "$UDID" com.zhishi.backendserverpoc data 2>/dev/null || true)
           if [ -n "$CONTAINER" ]; then
@@ -344,6 +348,8 @@ jobs:
             cat /tmp/backend-runtime.log >&2 || true
             exit 1
           fi
+          ps -axo pid,rss,comm | grep -E 'BackendServerPoC|WebContent|WebKit' | grep -v grep > /tmp/backend-memory.txt || true
+          echo "--- process memory (host ps, KB) ---"; cat /tmp/backend-memory.txt || true
           echo "POC_BACKEND_SERVER_OK"
 
       - name: Build BackendServerPoC device arm64 (unsigned compile check)
@@ -394,3 +400,5 @@ jobs:
             /tmp/backend-pdf-segments.json
             /tmp/backend-pdf-content.json
             /tmp/backend-runtime.log
+            /tmp/backend-health-after.json
+            /tmp/backend-memory.txt

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -24,6 +25,17 @@ PORT = int(os.environ.get("ZHISHI_IOS_PORT") or 17777)
 _BOOT_T0 = time.perf_counter()
 _STARTED_AT = time.time()
 _FIRST_HEALTH_MS = None
+
+
+def _memory_info() -> dict:
+    """Best-effort process peak RSS (Darwin ru_maxrss is bytes)."""
+    try:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return {"maxrss": rss, "unit": "bytes" if sys.platform == "ios" else "kilobytes"}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _default_zhixu_base() -> str:
@@ -108,6 +120,7 @@ def health() -> dict:
             "backend_import": _IMPORT_MS,
             "to_first_health": _FIRST_HEALTH_MS,
         },
+        "memory": _memory_info(),
     }
 
 
@@ -121,6 +134,17 @@ async def ios_health_middleware(request: Request, call_next):
     if request.url.path == "/health":
         return JSONResponse(health())
     return await call_next(request)
+
+
+@app.middleware("http")
+async def ios_request_timing(request: Request, call_next):
+    """Log real HTTP request latency (helps break down the 34s first-screen gap)."""
+    started = time.perf_counter()
+    response = await call_next(request)
+    if request.url.path != "/health":
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        print(f"[http] {request.method} {request.url.path} -> {response.status_code} {elapsed_ms} ms", flush=True)
+    return response
 
 
 def _run_uvicorn() -> None:

@@ -145,6 +145,28 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         didLoadLocalPage = true
         statusLabel?.isHidden = true
         NSLog("ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
+        // 记录真实前端的 navigation timing，定位 34s 首屏差距（资源数/传输量/DCL/load）。
+        let js = """
+        (function () {
+          var t = performance.timing;
+          var r = performance.getEntriesByType('resource') || [];
+          var transfer = 0;
+          for (var i = 0; i < r.length; i++) { transfer += (r[i].transferSize || 0); }
+          return JSON.stringify({
+            dcl_ms: t.domContentLoadedEventEnd - t.navigationStart,
+            load_ms: t.loadEventEnd - t.navigationStart,
+            resources: r.length,
+            transfer_bytes: transfer
+          });
+        })()
+        """
+        webView.evaluateJavaScript(js) { result, error in
+            if let s = result as? String {
+                NSLog("ZHISHI_POC_WEBVIEW_TIMING %@", s)
+            } else {
+                NSLog("ZHISHI_POC_WEBVIEW_TIMING_ERROR %@", error?.localizedDescription ?? "unknown")
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
