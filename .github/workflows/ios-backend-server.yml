@@ -207,6 +207,68 @@ jobs:
           echo "cross-origin logout HTTP $CODE"; cat /tmp/backend-csrf.json; echo
           test "$CODE" = "403"
 
+          echo "--- real business: English decks / add / next / grade ---"
+          DECK=$(curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            -H 'Content-Type: application/json' -d '{"title":"iOS CI Deck"}' \
+            http://127.0.0.1:17777/api/v1/plugins/english/decks \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["deck_id"])')
+          echo "deck=$DECK"
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt -H 'Content-Type: application/json' \
+            -d "{\"deck_id\":\"$DECK\",\"word\":\"ios\",\"meaning\":\"mobile OS\",\"phonetic\":\"/ai ou es/\",\"example\":\"The app runs on iOS.\"}" \
+            http://127.0.0.1:17777/api/v1/plugins/english/review/add > /tmp/backend-english-add.json
+          cat /tmp/backend-english-add.json; echo
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/plugins/english/review/next?deck=$DECK" > /tmp/backend-english-next.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-english-next.json'))
+          assert d.get('ok') is True, d
+          assert (d.get('card') or {}).get('word') == 'ios', d
+          print('review/next ok: card ios')
+          PY
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt -H 'Content-Type: application/json' \
+            -d "{\"deck_id\":\"$DECK\",\"word\":\"ios\",\"rating\":\"good\"}" \
+            http://127.0.0.1:17777/api/v1/plugins/english/review/grade > /tmp/backend-english-grade.json
+          cat /tmp/backend-english-grade.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-english-grade.json'))
+          assert d.get('ok') is True and d.get('rating') == 'good', d
+          assert d.get('next_due'), d
+          print('review/grade ok: fsrs scheduled')
+          PY
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            http://127.0.0.1:17777/api/v1/plugins/english/decks > /tmp/backend-english-decks.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-english-decks.json'))
+          assert d.get('ok') is True, d
+          custom=[x for x in d.get('decks', []) if x.get('title') == 'iOS CI Deck']
+          assert custom and custom[0].get('total') == 1, d
+          print('english decks ok:', [(x.get('id'), x.get('total')) for x in d.get('decks', [])][-2:])
+          PY
+
+          echo "--- real business: KB collections (iOS FTS5 fallback) ---"
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            http://127.0.0.1:17777/api/v1/kb/collections > /tmp/backend-kb-collections.json
+          cat /tmp/backend-kb-collections.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-kb-collections.json'))
+          ids=[c.get('id') for c in d.get('collections', [])]
+          assert 'default-study' in ids, d
+          print('kb collections ok (FTS5 fallback):', ids)
+          PY
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            'http://127.0.0.1:17777/api/v1/kb/documents?page=1&limit=5' > /tmp/backend-kb-documents.json
+          cat /tmp/backend-kb-documents.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-kb-documents.json'))
+          assert isinstance(d.get('documents'), list) and 'total' in d, d
+          print('kb documents ok')
+          PY
+
           echo "--- WKWebView loaded real frontend ---"
           CONTAINER=$(xcrun simctl get_app_container "$UDID" com.zhishi.backendserverpoc data 2>/dev/null || true)
           if [ -n "$CONTAINER" ]; then
@@ -264,4 +326,10 @@ jobs:
             /tmp/backend-protected.json
             /tmp/backend-mineru.json
             /tmp/backend-csrf.json
+            /tmp/backend-english-add.json
+            /tmp/backend-english-next.json
+            /tmp/backend-english-grade.json
+            /tmp/backend-english-decks.json
+            /tmp/backend-kb-collections.json
+            /tmp/backend-kb-documents.json
             /tmp/backend-runtime.log

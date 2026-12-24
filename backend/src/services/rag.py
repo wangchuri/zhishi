@@ -24,7 +24,7 @@ import numpy as np
 from tina import Tools
 
 from ..core.config import config
-from ..core.paths import is_android
+from ..core.paths import is_android, is_ios, is_mobile
 
 logger = logging.getLogger(__name__)
 
@@ -1172,6 +1172,18 @@ class OnnxVectorStore:
         return self.tools
 
 
+def _pick_mobile_store() -> ChromaStore | FtsVectorStore | OnnxVectorStore:
+    """移动端检索入口：Android 走 ONNX→FTS5；iOS 目前明确退回 FTS5。
+
+    iOS 尚未移植 ONNX embedder / Chroma；先使用与 Android 降级路径相同的
+    FTS5 关键词检索，并打印 warning，避免静默丢失检索功能。
+    """
+    if is_ios():
+        logger.warning("iOS 检索：ONNX/Chroma 尚未移植，退回 FTS5 关键词检索")
+        return FtsVectorStore()
+    return _pick_android_store()
+
+
 def _pick_android_store() -> ChromaStore | FtsVectorStore | OnnxVectorStore:
     """Android 上优先语义检索（ONNX），不可用就退回关键词（FTS5）。
 
@@ -1199,5 +1211,5 @@ def _pick_android_store() -> ChromaStore | FtsVectorStore | OnnxVectorStore:
 #   - 否则        → FtsVectorStore（关键词检索）
 # 名字必须保持 chroma_store——全项目都是 `from .rag import chroma_store`。
 chroma_store: ChromaStore | FtsVectorStore | OnnxVectorStore = (
-    _pick_android_store() if is_android() else ChromaStore()
+    _pick_mobile_store() if is_mobile() else ChromaStore()
 )

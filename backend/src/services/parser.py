@@ -123,9 +123,9 @@ def parse_pdf_text(content: bytes) -> tuple[str, list[str]]:
     Android 上没有 PyMuPDF（C 扩展装不了），走 pdfminer.six（纯 Python，
     慢 3~5 倍但能力够用：逐页文本提取）。
     """
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
-    if is_android():
+    if is_android() or is_ios():
         return _parse_pdf_text_pdfminer(content)
 
     import fitz  # PyMuPDF
@@ -166,9 +166,9 @@ def _parse_pdf_text_pdfminer(content: bytes) -> tuple[str, list[str]]:
 
 def is_pdf_scanned(content: bytes) -> bool:
     """判定 PDF 是否扫描件（无可提取文本层）。"""
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
-    if is_android():
+    if is_android() or is_ios():
         # 复用上面的 pdfminer 提取，统计非空白字符数
         try:
             text, _pages = _parse_pdf_text_pdfminer(content)
@@ -320,10 +320,10 @@ def _detect_needs_mineru(doc) -> tuple[bool, str]:
 
 def inspect_pdf(content: bytes) -> PdfInspection:
     """一次开文档：文本、是否扫描、是否需要走 MinerU（含原因）。"""
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
-    if is_android():
-        # Android：pdfminer 只做文本提取，不检测矢量图形/公式（那需要 PyMuPDF 的
+    if is_android() or is_ios():
+        # Android / iOS：pdfminer 只做文本提取，不检测矢量图形/公式（那需要 PyMuPDF 的
         # page.get_drawings()）。但「图多字少」只看逐页字数，这里能算 —— 而且
         # 现在有 zhixu 的 ``POST /v1/ocr`` 转发，平板不需要本地装 MinerU 也能 OCR。
         text, pages = _parse_pdf_text_pdfminer(content)
@@ -367,12 +367,17 @@ def extract_pdf_images(content: bytes, *, min_size: int = 32) -> dict[int, list[
     Android 上没有 PyMuPDF（C 扩展装不了），改调 Kotlin 侧的 PDFBox
     （[`_extract_pdf_images_android`]），返回结构与这里完全一致。
     """
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
     if is_android():
         # PyMuPDF 装不上；pdfminer.six 虽然纯 Python 能跑，但提不到图
         # （实测 480 页的书：PyMuPDF 168 张，pdfminer 0 张）。走 PDFBox。
         return _extract_pdf_images_android(content, min_size=min_size)
+    if is_ios():
+        # iOS 尚未接入 PDFKit 图片提取；文本提取仍由 pdfminer 完成。
+        # 明确记录降级，不能把「没有图片」误当成 PDF 本来就没有图。
+        logger.warning("iOS PDF 图片提取尚未接入（PDFKit 桥接待做），本次跳过内嵌图片")
+        return {}
 
     import fitz
 

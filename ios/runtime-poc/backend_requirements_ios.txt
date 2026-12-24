@@ -39,3 +39,6 @@ numpy==2.4.6
 cryptography==48.0.0
 cffi==2.0.0
 pycparser==3.12
+pdfminer.six==20260107
+pypdf==6.16.1
+fsrs==6.3.4
