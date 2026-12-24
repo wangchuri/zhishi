@@ -1,7 +1,8 @@
 # Phase 5 验收记录：真实业务接口（English 复习 + KB）与 iOS 降级路径
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)（成功）
+CI：[iOS Real Backend Server PoC #51589148548](https://github.com/wangchuri/zhishi/actions/runs/51589148548)（成功；含 TXT/PDF 真实上传）
+上一轮业务 smoke：[#51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)
 分支：`feat/ios-runtime-poc`，提交 `b2e3c4a`
 前置：[真实 backend/前端验收](./PHASE5_SERVER_ACCEPTANCE.md)（run 51579947506）
 
@@ -60,6 +61,19 @@ CI：[iOS Real Backend Server PoC #51584336631](https://github.com/wangchuri/zhi
 - 设备 ARM64 unsigned 编译成功。
 - 注意：本轮健康就绪时 uptime 44.1s（比上一轮 13.4s 更慢；启动耗时波动大，
   需要专测/优化，不能把 150s 健康检查当作最终方案）。
+
+## 1.6 真实文件上传（TXT + PDF）
+
+本轮 CI（run 51589148548）在真实 backend 上新增：
+
+| 文件 | 结果 |
+|---|---|
+| `/tmp/ios-upload-note.txt` | `POST /api/v1/kb/upload` → 200，`status=completed`；`/documents/{id}/content` 包含英文与中文原文（本地知识库上传验证） |
+| `fixtures/ios-paper.pdf`（1171 字节，2 行文本） | 上传 → 200，初始 `processing`；轮询 `segments` 到 `segment_status=completed`、`total=1`；`content` 完整包含两行文本（pdfminer 分支），`pdf_page_count=1`、`has_raw_file=true` |
+
+- 这一步真实使用了文件上传、PDF 文本提取、文档分段、SQLite 持久化与 FTS5 检索降级路径；
+- PDF 内嵌图片仍按 iOS 降级规则跳过（本 fixture 无图）；DOCX/lxml 未测；
+- `/health` 本轮 `uptime_seconds=34.8`；设备 ARM64 编译通过。
 
 ## 2. 仍未验证 / 不能宣称
 
