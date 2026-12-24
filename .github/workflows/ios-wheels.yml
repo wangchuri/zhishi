@@ -1,0 +1,82 @@
+name: iOS Python Wheels
+
+# Phase 3C 验证：在 macOS CI 上把 pydantic-core 交叉编译为 iOS wheel。
+# 这不是应用构建；只产出 wheel 并上传，供 Phase 3 FastAPI PoC 使用。
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/wheels/**"
+      - ".github/workflows/ios-wheels.yml"
+      - "docs/ios/**"
+
+permissions:
+  contents: read
+
+jobs:
+  pydantic-core-ios:
+    name: pydantic-core iOS wheels (cibuildwheel)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          rustup --version || true
+          cargo --version || true
+          rustc --version || true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install cibuildwheel 4.4.0
+        run: python3 -m pip install --upgrade pip 'cibuildwheel==4.4.0'
+
+      - name: Fetch pydantic-core 2.50.5 sdist (pinned)
+        run: |
+          set -euo pipefail
+          mkdir -p ios/wheels/src
+          curl -fL --retry 3 -o /tmp/pydantic_core.tar.gz \
+            https://files.pythonhosted.org/packages/fb/63/0ceb815a7762576027ce388544c573d440574f95afb1302a2496b96db548/pydantic_core-2.50.5.tar.gz
+          echo "1e740886083ff95530d694e6a3f09ed914bcf92a496d16acd307c6c3484fc36d  /tmp/pydantic_core.tar.gz" | shasum -a 256 -c -
+          tar -xzf /tmp/pydantic_core.tar.gz -C ios/wheels/src
+          ls ios/wheels/src/pydantic_core-2.50.5 | head
+
+      - name: Build iOS wheels for simulator + device
+        env:
+          # 只需要 cp313；先构建 Intel 模拟器 + ARM64 真机。
+          CIBW_BUILD: "cp313-ios_*"
+          CIBW_ARCHS_IOS: "arm64_iphoneos x86_64_iphonesimulator"
+          CIBW_XBUILD_TOOLS_IOS: "cargo rustc rustup"
+          CIBW_BEFORE_ALL_IOS: "rustup target add aarch64-apple-ios aarch64-apple-ios-simulator x86_64-apple-ios"
+          CIBW_BEFORE_BUILD_IOS: "rustc --version && cargo --version && python --version"
+          CIBW_BUILD_FRONTEND: "build"
+          CIBW_TEST_SKIP: "*"
+          IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+        run: |
+          set -o pipefail
+          python3 -m cibuildwheel --platform ios \
+            --output-dir ios/wheels/out \
+            ios/wheels/src/pydantic_core-2.50.5 2>&1 | tee /tmp/ios-wheels-pydantic.log
+
+      - name: Show wheels
+        run: |
+          ls -lh ios/wheels/out || true
+          for w in ios/wheels/out/*.whl; do
+            [ -f "$w" ] || continue
+            echo "--- $w"; shasum -a 256 "$w"; unzip -l "$w" | head -20
+          done
+
+      - name: Upload wheels + log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pydantic-core-ios-wheels
+          if-no-files-found: ignore
+          path: |
+            ios/wheels/out/*.whl
+            /tmp/ios-wheels-pydantic.log
