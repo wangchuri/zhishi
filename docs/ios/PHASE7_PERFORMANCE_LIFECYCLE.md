@@ -1,8 +1,8 @@
 # Phase 7：启动性能与生命周期（第一轮）
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51603295323](https://github.com/wangchuri/zhishi/actions/runs/51603295323)（成功；WKWebView 预热 + WebContent 恢复）
-前三轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)、[#51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)
+CI：[iOS Real Backend Server PoC #51606456561](https://github.com/wangchuri/zhishi/actions/runs/51606456561)（成功；**Release** 模拟器 A/B）
+前四轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)、[#51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)、[#51603295323](https://github.com/wangchuri/zhishi/actions/runs/51603295323)
 分支：`feat/ios-runtime-poc`，提交 `c091bca`
 
 > 这是 Phase 7 的第一轮：加入计时、bytecode 预编译与生命周期 handler。
@@ -212,6 +212,38 @@ WebView TIMING            {"dcl_ms":1092,"load_ms":1100,"resources":3,"transfer_
 - 预热是有效的：WebView 启动不再等真实 load 才开始；
 - 仍需 Release A/B、固定模拟器镜像/缓存、多轮均值；不能把单次 42.7s 当保证；
 - 内存仍超 Android 约 300MB 参考目标，后续需 WebView/内存优化。
+
+## 3.4 第五轮实测：Release 构建 A/B（run 51606456561）
+
+本轮把模拟器构建从 Debug 切到 **Release**（仍为 iOS 18.6 模拟器，单次 run；不是严格受控 A/B）。
+
+```json
+{"uptime_seconds":30.9,"routes":73,
+ "boot_ms":{"env":10.9,"backend_import":25344.1,"to_first_health":28718.1},
+ "memory":{"maxrss":210767872,"unit":"bytes"}}
+```
+
+首次加载：
+
+```text
+PREWARM_DONE       elapsed_ms=3377
+HEALTH_READY       elapsed_ms=30424
+LOAD_REQUESTED     elapsed_ms=30431   ← 主线程延迟约 0.007s（上轮 7.8s 未复现）
+DID_START          elapsed_ms=31602   ← load→didStart 约 1.17s（Debug 预热后 7.8s）
+DID_COMMIT         elapsed_ms=32516
+LOADED             elapsed_ms=33096   ← 首屏 didFinish 33.1s（Debug 预热后 42.7s；Debug 无预热 73.0s）
+TIMING             {"dcl_ms":2170,"load_ms":2187,"resources":3,"transfer_bytes":4474617}
+```
+
+- Release 首次加载表现更好：gap 约 1.17s、真实页面约 33.1s；上一轮 7.8s 的主线程回调延迟未复现，
+  说明它与环境/CPU 调度有关，非稳定代码路径。
+- 但 **WebContent 被 kill 后的恢复本轮明显变慢**：terminated 在约 48s，
+  `LOAD_REQUESTED (reload)` 59.5s，`DID_START` 130.1s，`LOADED` 146.8s；恢复约 99s，
+  而上一轮为约 2.9s。第二次 page timing DCL 19.2s。说明 WebContent 重启/模拟器负载波动极大，
+  **不能把恢复时间当作稳定指标**；CI 仍最终通过（`POC_LIFECYCLE_WEBVIEW_RECOVERY_OK`）。
+- 内存采样：ru_maxrss 210.8MB；App ≈227MB、WebContent ≈207MB、Networking ≈48MB、GPU ≈51MB；
+  App+WebContent ≈434MB，总计约 **533MB**（单次，仍偏高）。
+- 结论：预热 + Release 对首次加载有效；仍需固定镜像、多轮均值，并单独优化 WebContent 重启/恢复路径。
 
 ## 4. 仍未验证 / 下一步
 
