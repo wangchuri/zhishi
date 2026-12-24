@@ -1,8 +1,8 @@
 # Phase 7：启动性能与生命周期（第一轮）
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51606456561](https://github.com/wangchuri/zhishi/actions/runs/51606456561)（成功；**Release** 模拟器 A/B）
-前四轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)、[#51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)、[#51603295323](https://github.com/wangchuri/zhishi/actions/runs/51603295323)
+CI：[iOS Real Backend Server PoC #51609048004](https://github.com/wangchuri/zhishi/actions/runs/51609048004)（成功；真实 background/foreground 切换）
+前五轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)、[#51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)、[#51603295323](https://github.com/wangchuri/zhishi/actions/runs/51603295323)、[#51606456561](https://github.com/wangchuri/zhishi/actions/runs/51606456561)
 分支：`feat/ios-runtime-poc`，提交 `c091bca`
 
 > 这是 Phase 7 的第一轮：加入计时、bytecode 预编译与生命周期 handler。
@@ -244,6 +244,38 @@ TIMING             {"dcl_ms":2170,"load_ms":2187,"resources":3,"transfer_bytes":
 - 内存采样：ru_maxrss 210.8MB；App ≈227MB、WebContent ≈207MB、Networking ≈48MB、GPU ≈51MB；
   App+WebContent ≈434MB，总计约 **533MB**（单次，仍偏高）。
 - 结论：预热 + Release 对首次加载有效；仍需固定镜像、多轮均值，并单独优化 WebContent 重启/恢复路径。
+
+## 3.5 第六轮实测：真实后台 → 前台（run 51609048004）
+
+CI 用 `xcrun simctl launch` 启动模拟器 **Settings**（`com.apple.Preferences`）把 App 切到后台，
+再用 `simctl launch com.zhishi.backendserverpoc` 切回前台。实测日志：
+
+```text
+15:08:25.579 ZHISHI_POC_LIFECYCLE background
+15:08:34.679 ZHISHI_POC_LIFECYCLE foreground
+15:08:34.680 ZHISHI_POC_LIFECYCLE reload_not_needed
+```
+
+- 后台停留约 **9.1s**；`didEnterBackground` / `willEnterForeground` 均真实触发；
+- 前台后 `didLoadLocalPage` 仍为 true，页面无需重载（避免无谓 reload）；
+- 全程 `Python initialized` 仍只出现 **1 次**、`server.start_in_thread()` 仍只 **1 次**；
+- 回到前台后 `/health` 返回 200（`uptime_seconds=91.5`）；说明 App/Python 进程仍在、没有重复起服务；
+- CI 断言通过。
+- **已验证**：真实 background/foreground、WebContent 终止恢复（上一轮/本轮）；
+  **未触发**：系统内存警告、真实内存压力。
+
+### 本轮其他观测（波动仍大）
+
+- `PREWARM_DONE` 7.0s；`HEALTH_READY` 34.9s；`LOAD_REQUESTED` 48.25s（主线程延迟约 13.3s）；
+  `DID_START` 58.54s（load→didStart 约 10.3s）；`LOADED` 62.26s；页面 DCL 6.19s；
+  `backend_import` 29.1s、`to_first_health` 32.3s。
+  - 与上一轮 Release（33.1s 首屏、gap 1.17s）相比明显更慢，进一步说明模拟器/runner 波动巨大；
+    需要固定镜像、多轮均值和更细的主线程/CPU 观测，不能宣称稳定性能。
+- WebContent 终止恢复本轮约 **2.8s**（terminated 15:08:38.873 → LOADED 15:08:41.666）；
+  上一轮约 99s、再上一轮 2.9s → 恢复耗时 2.8–99s 范围，需单独优化/验证。
+- 内存：初始 ru_maxrss 209.5MB；后台回来后 233.75MB；
+  `ps`：App ≈235MB、WebContent ≈207MB、Networking ≈52MB、GPU ≈52MB；总计约 **545MB**；
+  App+WebContent ≈442MB（单次采样）。
 
 ## 4. 仍未验证 / 下一步
 
