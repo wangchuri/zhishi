@@ -13,7 +13,7 @@
 | Phase 4 Python 依赖打包 | **部分通过**：自建 pydantic-core + 固定 backend 导入依赖集（SQLAlchemy/numpy/cryptography/greenlet/cffi/MarkupSafe/PyYAML 等）+ 模拟器/真机切片；惰性原生依赖未做 |
 | Phase 5 接入现有项目 / Capacitor | **真实 backend + 前端 + 业务 API 已通过模拟器**（run `51579947506`、`51589148548`：真实 `src.main:app` 73 routes、真实前端、auth/Cookie/CSRF、English 复习/FSRS、KB FTS5 降级、TXT/PDF 真实上传与分段）；Capacitor iOS 正式工程/真机未做 |
 | Phase 6 文件系统适配 | **部分**：`is_ios()` + `ZHISHI_IOS_DATA` + `web/` 路径已接入并通过 iOS 实测；其余缓存/模型目录待验证 |
-| Phase 7 生命周期与性能 | **部分**：启动计时、pyc 预编译、内存采样、WebView timing、生命周期 handler 已加（run `51596361740`）；内存/启动波动大，生命周期事件未触发验证，真机/Instruments/Release A/B 未测 |
+| Phase 7 生命周期与性能 | **部分**：启动计时、pyc 预编译、内存采样、WebView 分阶段 timing、WebContent 终止恢复（已实测，run `51600314147`）；background/foreground/内存警告未触发验证，真机/Instruments/Release A/B 未测 |
 | Phase 8 自动化构建 | Phase 2/3/5 的 macOS CI 已建（模拟器运行 + ARM64 编译检查）；签名/IPA 未做 |
 
 ## 文档

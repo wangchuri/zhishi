@@ -1,8 +1,8 @@
 # Phase 7：启动性能与生命周期（第一轮）
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)（成功；含内存采样与 WebView timing）
-首轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)
+CI：[iOS Real Backend Server PoC #51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)（成功；WebView 分阶段 timing + WebContent 终止恢复实测）
+前两轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)
 分支：`feat/ios-runtime-poc`，提交 `c091bca`
 
 > 这是 Phase 7 的第一轮：加入计时、bytecode 预编译与生命周期 handler。
@@ -121,6 +121,55 @@ ZHISHI_POC_WEBVIEW_TIMING {"dcl_ms":3224,"load_ms":3257,"resources":3,"transfer_
   上传后增加约 19MB（不能直接当作解析峰值）。
 - 下一步：`os_proc_available_memory`/mach footprint、Instruments、上传/解析/推理分段峰值，
   以及减少 WebContent 预缓存（4.47MB / 3 资源中 PWA precache 的影响待核对）。
+
+## 3.2 第三轮实测：定位 WebView 启动 gap + 实际触发 WebContent 恢复（run 51600314147）
+
+### 启动与 WebView 分阶段打点
+
+```json
+{"uptime_seconds":29.3,"routes":73,
+ "boot_ms":{"env":1.4,"backend_import":26017.3,"to_first_health":28848.9},
+ "memory":{"maxrss":205332480,"unit":"bytes"}}
+```
+
+```text
+WebView LOAD_REQUESTED   elapsed_ms=30688   (health ready 30681)
+WebView DID_START        elapsed_ms=71860   ← 与 LOAD_REQUESTED 相差约 41.2s
+WebView DID_COMMIT       elapsed_ms=72050
+WebView LOADED           elapsed_ms=72971
+WebView TIMING           {"dcl_ms":1970,"load_ms":1991,"resources":3,"transfer_bytes":4474617}
+```
+
+**结论：真正慢的是 WKWebView/WebContent 进程启动阶段（load 请求 → didStart 约 41s）；
+从 didStart 到 didFinish 仅约 1.1s，页面自身 DCL 约 2.0s、3 个资源、4.47MB。**
+下一步应评估在 Python 启动期间预热 WKWebView（load 一个本地 loading 页，避免提前触发
+WebView loaded 状态），把 WebContent 启动与 backend import 重叠。
+
+### 实际触发：WebContent 内容进程终止后的恢复 ✅
+
+CI 在首屏加载后执行 `pkill -f 'com.apple.WebKit.WebContent'`（只杀 WebKit 内容进程，
+App/Python 进程保留），实测日志：
+
+```text
+ZHISHI_POC_LIFECYCLE webcontent_terminated
+ZHISHI_POC_WEBVIEW_DID_START elapsed_ms=80102
+ZHISHI_POC_WEBVIEW_DID_COMMIT elapsed_ms=80162
+ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=80714
+WebView TIMING {"dcl_ms":564,"load_ms":594,"resources":3,"transfer_bytes":1453}
+```
+
+- delegate `webViewWebContentProcessDidTerminate` 被触发；App 没重启 Python；
+- 重新健康检查后重载，二次 `WEBVIEW_LOADED` 成功；恢复用时约 **2.5s**（缓存命中）；
+- CI 输出 `POC_LIFECYCLE_WEBVIEW_RECOVERY_OK`。
+- 这验证了「WebView 内容进程被系统回收」分支；**background/foreground、内存警告仍未触发验证**。
+
+### 内存（本轮单次采样）
+
+- `/health` ru_maxrss：**205.3MB**；
+- `ps`：App 主进程 ≈232MB；新 WebContent ≈207MB；Networking ≈53MB；GPU ≈51MB；
+  App + WebContent ≈439MB，加辅助进程约 **543MB**。
+- 内存比上一轮（约 470MB）更高，且 WebContent 是本轮重启后的新进程；仍需做分段峰值与
+  WebView 内存优化，不能把单次采样当成稳定值。
 
 ## 4. 仍未验证 / 下一步
 
