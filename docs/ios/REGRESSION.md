@@ -1,6 +1,6 @@
 # 回归验证记录（Android / desktop 兼容性）
 
-日期：2026-12-24
+日期：2026-12-24（2026-12-25 追加 PDF 图片 fallback 与重跑）
 分支：`feat/ios-runtime-poc`；本轮代码基线 `f799678`（文档提交在其后）
 主机：Windows，项目 `.venv`（Python 3.12.13，桌面/后端依赖已安装）
 
@@ -15,7 +15,7 @@ python -m pytest backend/tests -q --maxfail=5
 结果：
 
 ```text
-1316 passed, 1 skipped, 25 warnings in 173.22s (0:02:53)
+1317 passed, 1 skipped, 25 warnings in 169.87s (0:02:49)
 ```
 
 - 本轮只新增/修改 iOS 条件分支与测试，没有移除 Android/desktop 分支：
@@ -26,16 +26,20 @@ python -m pytest backend/tests -q --maxfail=5
     ONNX→FTS5 逻辑，iOS 走 FTS5 + warning；
   - `paths.py`：`is_ios()` 仅由 `ZHISHI_IOS=1`/`sys.platform == "ios"` 触发，
     Android/desktop 的目录逻辑未改。
-- 标记 1 skipped 为既有跳过用例；未发现新增失败。
+- 标记 1 skipped 为既有跳过用例。
+- **一次性抖动记录（未定位）**：加入 PDF 图片测试后的一次全量重跑，在 `test_gateway_client`
+  前 5 个用例失败（`5 failed, 27 passed`，9s 停止）；单独跑 `test_gateway_client.py` 为
+  `39 passed`，再次全量重跑为 `1317 passed, 1 skipped`。该失败在本次改动前后均未稳定复现，
+  不能排除网关测试自身的环境/顺序 flakiness；不应忽略，后续应在 CI 中观察。
 
 ## 2. iOS 专项单测（主机，iOS 环境变量）
 
 ```text
-test_ios_paths.py + test_ios_native_fallbacks.py: 7 passed
+test_ios_paths.py + test_ios_native_fallbacks.py: 8 passed
 ```
 
 覆盖：iOS 数据/前端目录、iOS FTS5 选择、iOS PDF 文本/pdfminer 与图片降级、
-iOS DOCX stdlib fallback（含 markdown 表格）。
+iOS DOCX stdlib fallback（含 markdown 表格）；iOS PDF 图片 pypdf fallback（JPEG/PNG 可解码）。
 
 ## 3. CI 证据（模拟器）
 
