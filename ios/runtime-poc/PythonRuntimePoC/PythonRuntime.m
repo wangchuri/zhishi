@@ -214,7 +214,7 @@
                 if (excStr != NULL) {
                     const char *excUtf8 = PyUnicode_AsUTF8(excStr);
                     if (excUtf8 != NULL) {
-                        [self appendLog:[NSString stringWithFormat:@"Import exception: %s", [NSString stringWithUTF8String:excUtf8] ?: @"(invalid)"]];
+                        [self appendLog:[NSString stringWithFormat:@"Import exception: %@", [NSString stringWithUTF8String:excUtf8] ?: @"(invalid)"]];
                     }
                     Py_DECREF(excStr);
                 }

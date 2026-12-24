@@ -8,7 +8,7 @@
 | 阶段 | 状态 |
 |---|---|
 | Phase 1 项目分析 / 依赖兼容性报告 | 已完成（静态分析 + PyPI 元数据） |
-| Phase 2 最小 CPython + 标准库 HTTP + WKWebView PoC | 代码与 macOS CI 已提交，等待 CI 验证 |
+| Phase 2 最小 CPython + 标准库 HTTP + WKWebView PoC | **已通过 CI**：模拟器运行 + ARM64 编译（run `51536898048`，2026-12-24） |
 | Phase 3 FastAPI + Uvicorn | 未开始；**pydantic-core 等原生依赖是阻塞** |
 | Phase 4 Python 依赖打包 | 未开始 |
 | Phase 5 接入现有项目 / Capacitor | 未开始 |
@@ -19,6 +19,7 @@
 ## 文档
 
 - [依赖兼容性报告](./DEPENDENCY_COMPATIBILITY.md)
+- [Phase 2 验收记录](./PHASE2_ACCEPTANCE.md)（CI 环境、实测结果、真实错误与修复、未验证项）
 - [Phase 2 PoC 说明](../../ios/runtime-poc/README.md)
 - [Phase 2 构建工作流](../../.github/workflows/ios-runtime-poc.yml)
 

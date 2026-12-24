@@ -12,6 +12,16 @@
 > 这不是最终 iOS App，也不包含 FastAPI/Pydantic/ONNX/PDF/ASR。
 > Phase 3 及之后的依赖路线见 [依赖兼容性报告](../../docs/ios/DEPENDENCY_COMPATIBILITY.md)。
 
+## 已验证（2026-12-24，CI run `51536898048`）
+
+- 模拟器 iPhone 16 Pro / iOS 18.5：`Python 3.13.18` 启动成功；
+  `asyncio / threading / socket / sqlite3 / ssl / hashlib / json / pathlib` 全部 `ok`；
+  WKWebView 加载本地页面并回写 `webview_loaded=true`；CI 输出 `POC_SIMULATOR_OK`。
+- ARM64 真机 `generic/platform=iOS`：unsigned 编译、链接、嵌入 `** BUILD SUCCEEDED **`。
+- 详细环境、日志和集成错误见 [Phase 2 验收记录](../../docs/ios/PHASE2_ACCEPTANCE.md)。
+
+> 真机**运行**、签名/公证、App Store 审核仍未验证；不要用编译成功代替真机运行。
+
 ## 文件
 
 ```text

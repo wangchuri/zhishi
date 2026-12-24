@@ -139,4 +139,5 @@ docs/
 
 - [ios/README.md](./ios/README.md)：阶段状态、架构结论与约束。
 - [ios/DEPENDENCY_COMPATIBILITY.md](./ios/DEPENDENCY_COMPATIBILITY.md)：依赖兼容性报告（Phase 1）。
+- [ios/PHASE2_ACCEPTANCE.md](./ios/PHASE2_ACCEPTANCE.md)：Phase 2 模拟器/ARM64 编译验收记录。
 - [ios/runtime-poc/README.md](../ios/runtime-poc/README.md)：Phase 2 PoC 与 CI 说明。

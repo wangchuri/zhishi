@@ -140,8 +140,17 @@ iOS 不能假设“Android 的锁版本可以直接拿来用”；Phase 3 前需
 
 ## 6. Phase 2 结论与下一步
 
-- **已可做**：`Python.xcframework`、标准库 HTTP、WKWebView 同源加载、
-  `sqlite3/ssl/asyncio/threading/socket` 等 8 个模块的 iOS 模拟器冒烟测试。
+- **已验证（CI run `51536898048`，2026-12-24）**：Python 3.13.18 在 iPhone 16 Pro /
+  iOS 18.5 模拟器启动；8 个标准库模块全部 `ok`；WKWebView 加载本地 HTTP 页面并
+  回写 `webview_loaded=true`；ARM64 设备 unsigned 编译通过。
+  详见 [PHASE2_ACCEPTANCE.md](./PHASE2_ACCEPTANCE.md)。
+- **运行时实测注意点**：
+  - `PyConfig.module_search_paths` 的插入在本次 iOS 环境未进入 `sys.path`；
+    初始化后用 `PySys_GetObject("path")` + `PyList_Insert` 显式加入 `app/` 才可导入 `server`。
+  - Python stdout/stderr 接管到日志管道后，日志实现不可再写 stderr/NSLog，
+    否则会形成“日志→管道→日志”回环；使用 `os_log` + 文件。
+  - Python-Apple-support `utils.sh` 的 `$ARCHS` 只接受单架构；模拟器构建按宿主架构，
+    设备构建 `ARCHS=arm64`；无签名 CI 需给 `EXPANDED_CODE_SIGN_IDENTITY*` 补 ad-hoc 默认值。
 - **下一步（Phase 3）**：先尝试在 macOS CI 中用 `cibuildwheel` / Briefcase 的
   iOS 支持构建 `pydantic-core`；如果失败，再评估 Pydantic v1 基线或原生桥。
   没有验证结果前，不把 FastAPI 业务代码接入 iOS 运行时。
