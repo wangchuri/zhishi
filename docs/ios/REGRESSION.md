@@ -15,7 +15,7 @@ python -m pytest backend/tests -q --maxfail=5
 结果：
 
 ```text
-1317 passed, 1 skipped, 25 warnings in 169.87s (0:02:49)
+1318 passed, 1 skipped, 26 warnings in 181.62s (0:03:01)
 ```
 
 - 本轮只新增/修改 iOS 条件分支与测试，没有移除 Android/desktop 分支：
@@ -35,7 +35,7 @@ python -m pytest backend/tests -q --maxfail=5
 ## 2. iOS 专项单测（主机，iOS 环境变量）
 
 ```text
-test_ios_paths.py + test_ios_native_fallbacks.py: 8 passed
+test_ios_paths.py + test_ios_native_fallbacks.py: 9 passed
 ```
 
 覆盖：iOS 数据/前端目录、iOS FTS5 选择、iOS PDF 文本/pdfminer 与图片降级、

@@ -1,8 +1,8 @@
 # Phase 5 验收记录：真实业务接口（English 复习 + KB）与 iOS 降级路径
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51618658072](https://github.com/wangchuri/zhishi/actions/runs/51618658072)（成功；含 TXT/PDF/DOCX/带图 PDF 真实上传）
-前序：[#51615146761](https://github.com/wangchuri/zhishi/actions/runs/51615146761)（DOCX）、[#51589148548](https://github.com/wangchuri/zhishi/actions/runs/51589148548)（TXT/PDF）、[#51584336631](https://github.com/wangchuri/zhishi/actions/runs/51584336631)（English/KB）
+CI：[iOS Real Backend Server PoC #51636023728](https://github.com/wangchuri/zhishi/actions/runs/51636023728)（成功；lxml+python-docx DOCX、带图 PDF、全生命周期）
+前序：[#51618658072](https://github.com/wangchuri/zhishi/actions/runs/51618658072)（PDF 图片）、[#51615146761](https://github.com/wangchuri/zhishi/actions/runs/51615146761)（DOCX stdlib）、[#51589148548](https://github.com/wangchuri/zhishi/actions/runs/51589148548)（TXT/PDF）
 分支：`feat/ios-runtime-poc`，提交 `b2e3c4a`
 前置：[真实 backend/前端验收](./PHASE5_SERVER_ACCEPTANCE.md)（run 51579947506）
 
@@ -78,24 +78,28 @@ CI：[iOS Real Backend Server PoC #51618658072](https://github.com/wangchuri/zhi
 - PDF 内嵌图片：`ios-paper.pdf` 无图；带图 PDF 的 pypdf 提取见 1.8；
 - `/health` 本轮 `uptime_seconds=34.8`；设备 ARM64 编译通过。
 
-## 1.7 iOS DOCX 文本降级与真实上传（run 51615146761）
+## 1.7 iOS DOCX：打包 lxml + python-docx（run 51636023728）
 
-iOS 没有 `lxml`/`python-docx` Wheel；新增 **stdlib DOCX 文本降级**，避免静默失败：
+2026-12-24 追加：iOS 现在实际打包 **lxml 6.1.3**（Flet 索引 cp313 iOS wheel）
+与 **python-docx 1.2.0**（PyPI 纯 Python wheel），不再只依赖 stdlib fallback：
 
-- `parser.parse_docx_bytes` 在 `is_ios()` 时走 `_parse_docx_stdlib`：
-  - `zipfile` + `xml.etree.ElementTree` 读取 `word/document.xml`；
-  - 保留段落、`Title`/`Heading 1-3` 标题、简单表格文本（输出 Markdown 行）；
-  - **不保留**图片、复杂样式、页眉页脚、完整排版；warning 明确写
-    “iOS DOCX：lxml/python-docx 尚未移植，使用 stdlib 提取段落/表格文本（标题样式与图片降级，不保留完整排版）”；
-- Android/桌面保持原 `python-docx` 分支，不变；
+- `native_lock.json` 新增 `lxml-6.1.3`（x86_64 模拟器 + arm64 真机）；每 slice 原生 wheel 从 6 → 7；
+- `backend_requirements_ios.txt` 新增 `lxml==6.1.3`、`python-docx==1.2.0`；
+- `parse_docx_bytes`：iOS 先尝试 `from docx import Document`，成功则走 python-docx；
+  只有导入失败才 warning + 退回 `_parse_docx_stdlib`（显式降级，不静默）；
+- python-docx 分支补上 **表格文本**（段落 + Heading + 表格 Markdown；Android/desktop 同步受益）；
+- CI 实测 `/health.optional = {"lxml":"6.1.3","docx":"1.2.0"}`，并断言非 unavailable；
+  诊断 import 仅由 `ZHISHI_IOS_DIAG_DEPS=1`（CI）启用，正常启动不主动 import lxml/docx；
 - 真实上传 `fixtures/ios-sample.docx`（36KB，段落 + 两级标题 + 2x2 表格）：
-  - `POST /api/v1/kb/upload` → 200，`status=completed`；
-  - `/segments` → `segment_status=completed`、`total=2`；
-    - 段 1：`# Zhishi iOS DOCX` + 正文；
-    - 段 2：`## Table sample` + `| Name | Value |` / `| --- | --- |` / `| platform | ios |`；
-  - `/content` 完整返回同上 markdown，`has_raw_file=true`、`preview_mode=docx`；
-- iOS 未打包 `lxml`/`python-docx`；仍不建议把 DOCX 复杂排版/图片视为已支持；
-- 单测：`test_ios_paths.py` + `test_ios_native_fallbacks.py` = **8 passed**（新增 DOCX stdlib fallback 测试）。
+  - 200 `completed`；`/segments` → completed、`total=2`；
+    - `# Zhishi iOS DOCX` + 正文；
+    - `## Table sample` + `| Name | Value |` / `| --- | --- |` / `| platform | ios |`；
+  - `/content` 返回同样 Markdown，`has_raw_file=true`、`preview_mode=docx`；
+- 内存代价：DOCX 解析后 ru_maxrss 约 **276MB**（初始约 214MB；ps App ≈263MB）；
+  lxml/python-docx 仅 DOCX 时加载，诊断/上传会使峰值增加约 60MB；
+- **仍不支持**：DOCX 内嵌图片、页眉页脚、完整复杂排版/样式还原；stdlib fallback 仍保留；
+- 单测：`test_ios_paths.py` + `test_ios_native_fallbacks.py` = **9 passed**。
+
 
 ## 1.8 带图 PDF：pypdf 纯 Python 提取与真实上传（run 51618658072）
 
@@ -118,7 +122,7 @@ iOS 没有 `lxml`/`python-docx` Wheel；新增 **stdlib DOCX 文本降级**，�
 
 - ❌ 物理 ARM64 真机运行、签名/公证/App Store；
 - ❌ 真实 SSE/聊天/流式回答、云端登录、AI/OCR/ASR；
-- ❌ PDF 图片只支持 pypdf 可解码的编码（JPX/JBIG2/Indexed/非 8-bit 会跳过，y=0 无版面定位）；DOCX 图片/复杂排版仍未支持；
+- ❌ PDF 图片只支持 pypdf 可解码的编码；DOCX 已打包 lxml+python-docx（段落/标题/表格），但 DOCX 图片、页眉页脚、完整复杂排版仍未支持；
 - ❌ 语义检索（iOS ONNX 桥接未做）；
 - ❌ 插件市场/外部插件；`external.py` 当前只允许 android/desktop；
 - ❌ `_current_platform()` 仍默认 `desktop`，云端契约是否接受 `ios` 未核对；
