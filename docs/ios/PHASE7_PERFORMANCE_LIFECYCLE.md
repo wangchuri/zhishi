@@ -1,8 +1,8 @@
 # Phase 7：启动性能与生命周期（第一轮）
 
 日期：2026-12-24
-CI：[iOS Real Backend Server PoC #51609048004](https://github.com/wangchuri/zhishi/actions/runs/51609048004)（成功；真实 background/foreground 切换）
-前五轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)、[#51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)、[#51603295323](https://github.com/wangchuri/zhishi/actions/runs/51603295323)、[#51606456561](https://github.com/wangchuri/zhishi/actions/runs/51606456561)
+CI：[iOS Real Backend Server PoC #51612561196](https://github.com/wangchuri/zhishi/actions/runs/51612561196)（成功；真实 background/foreground + 模拟器内存警告 + WebContent 恢复）
+前六轮：[#51592292005](https://github.com/wangchuri/zhishi/actions/runs/51592292005)、[#51596361740](https://github.com/wangchuri/zhishi/actions/runs/51596361740)、[#51600314147](https://github.com/wangchuri/zhishi/actions/runs/51600314147)、[#51603295323](https://github.com/wangchuri/zhishi/actions/runs/51603295323)、[#51606456561](https://github.com/wangchuri/zhishi/actions/runs/51606456561)、[#51609048004](https://github.com/wangchuri/zhishi/actions/runs/51609048004)
 分支：`feat/ios-runtime-poc`，提交 `c091bca`
 
 > 这是 Phase 7 的第一轮：加入计时、bytecode 预编译与生命周期 handler。
@@ -276,6 +276,52 @@ CI 用 `xcrun simctl launch` 启动模拟器 **Settings**（`com.apple.Preferenc
 - 内存：初始 ru_maxrss 209.5MB；后台回来后 233.75MB；
   `ps`：App ≈235MB、WebContent ≈207MB、Networking ≈52MB、GPU ≈52MB；总计约 **545MB**；
   App+WebContent ≈442MB（单次采样）。
+
+## 3.6 第七轮实测：模拟器内存警告 + 全生命周期回归（run 51612561196）
+
+### 真实内存警告（模拟器机制）
+
+CoreSimulator 在设备数据目录创建 `var/run/memory_warning_simulation`；更新其 mtime 会向
+模拟器 App 投递 UIKit 内存警告（与 Simulator 菜单 Debug → Simulate Memory Warning 同一机制）。
+CI 本轮在 App 前台时 `touch "$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/var/run/memory_warning_simulation"`：
+
+```text
+15:25:15.652 ZHISHI_POC_LIFECYCLE background
+15:25:20.928 ZHISHI_POC_LIFECYCLE foreground
+15:25:20.928 ZHISHI_POC_LIFECYCLE reload_not_needed
+15:25:23.451 ZHISHI_POC_LIFECYCLE memory_warning
+15:25:24.992 ZHISHI_POC_LIFECYCLE webcontent_terminated
+15:25:25.045 ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=45607 (reload)
+15:25:26.862 ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=47424
+```
+
+- 内存警告被真实投递到 `AppDelegate` 的 `UIApplication.didReceiveMemoryWarningNotification` handler；
+- 内存警告后 `/health` 仍 200（`uptime_seconds=44.4`）；`Python initialized` 仍只 **1 次**；
+- `ru_maxrss` 从 213.1MB 上升到 242.7MB（峰值记录；handler 只记录不释放缓存，这是明确的降级策略）；
+- 之后 WebContent kill/recovery 仍通过，本轮恢复约 **1.9s**。
+- **已验证**：模拟器 background/foreground、模拟器内存警告、WebContent 终止恢复。
+- **仍不能等同**：真机真实内存压力/系统 jetsam 回收、后台被系统终止后的完整冷恢复。
+
+### 本轮启动（目前最快的一次，仍说明波动大）
+
+```json
+{"uptime_seconds":18.3,"routes":73,
+ "boot_ms":{"env":1.2,"backend_import":14577.3,"to_first_health":17103.7},
+ "memory":{"maxrss":213139456,"unit":"bytes"}}
+```
+
+```text
+PREWARM_DONE       elapsed_ms=2457
+HEALTH_READY       elapsed_ms=18052
+LOAD_REQUESTED     elapsed_ms=18060
+DID_START          elapsed_ms=18811   ← load→didStart 0.75s
+LOADED             elapsed_ms=19629   ← 首屏 didFinish 19.6s
+TIMING             {"dcl_ms":1268,"load_ms":1292,"resources":3,"transfer_bytes":4474617}
+```
+
+- 与前面几轮（Release 预热首屏 33.1s / 62.3s）相比，本轮 **19.6s** 为目前最好；
+- `backend_import` 14.6s 也为最好；说明模拟器/runner 负载影响巨大，尚无稳定 SLA；
+- `ps` 内存：App ≈233MB、WebContent ≈206MB、Networking ≈43MB、GPU ≈52MB；总计约 **534MB**。
 
 ## 4. 仍未验证 / 下一步
 
