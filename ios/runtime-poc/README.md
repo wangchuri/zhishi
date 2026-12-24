@@ -99,6 +99,20 @@ xcodebuild -project PythonRuntimePoC.xcodeproj -scheme PythonRuntimePoC \
 - 验收记录：[Phase 5 导入探测记录](../../docs/ios/PHASE5_IMPORT_PROBE.md)
 - **尚未挂载真实 71 条路由，也未托管真实前端 dist。**
 
+
+## Phase 5：真实 backend + 真实前端（已通过 CI）
+
+- `fastapi_app/ios_server.py`：真实后端入口，准备 iOS 数据/config 后 `from src.main import app`；
+  WKWebView 加载真实前端 dist。
+- 新增 `BackendServerPoC` target；CI 构建前端 → 复制 `dist` 到 `fastapi_app/web` →
+  构建 App → 模拟器验证。
+- 实测：`/health` 73 routes；`/` / `/login` / 静态 JS 200；`/api/v1/auth/setup` 设置
+  HttpOnly Cookie；带 Cookie 访问 `/api/v1/system/mineru` 200；无 Cookie 401；
+  跨站 Origin 写请求 403；WKWebView 日志 `ZHISHI_POC_WEBVIEW_LOADED`。
+- CI：[iOS Real Backend Server PoC #51579947506](https://github.com/wangchuri/zhishi/actions/runs/51579947506)
+- 验收：[Phase 5 真实 backend/前端验收](../../docs/ios/PHASE5_SERVER_ACCEPTANCE.md)
+- 仍未做：真实业务全流程、Capacitor iOS、真机、性能。
+
 ## 已知限制（Phase 2）
 
 - 尚未接 Capacitor/正式 iOS 工程；当前用原生 WKWebView 验证最小闭环。
