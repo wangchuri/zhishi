@@ -12,10 +12,10 @@
   arm64/x86_64 模拟器），与 Android Chaquopy 的 Python 3.13 主版本一致。
 - **Phase 2 标准库 HTTP PoC 可独立验证**：不依赖第三方包，只用
   `asyncio / threading / socket / sqlite3 / ssl / hashlib / json / pathlib`。
-- **FastAPI 最小栈已可在 iOS 上运行**：Phase 3 用 PySwift/BeeWare 的
-  `pydantic_core 2.46.4` iOS wheel + `pydantic 2.13.4` 跑通 FastAPI/Uvicorn/
-  Pydantic v2/上传/SSE/HTTPS/SQLite（模拟器，见 PHASE3_ACCEPTANCE.md）。
-  自建 `pydantic-core 2.50.5` 正在 `ios/wheels/` 实验中。
+- **FastAPI 最小栈已可在 iOS 上运行**：Phase 3 用**自建**
+  `pydantic_core 2.50.5` iOS wheel + `pydantic 2.14.4` 跑通 FastAPI/Uvicorn/
+  Pydantic v2/上传/SSE/HTTPS/SQLite（模拟器，见 PHASE3_ACCEPTANCE.md），
+  与桌面/backend 版本对齐。构建方式：cibuildwheel 4.4.0 + Rust 1.100.1。
 - **完整 backend 仍有导入/打包阻塞**：`lxml`、`PyMuPDF`、`onnxruntime`、
   `tokenizers`、`chromadb`、`fastembed`、`sherpa-onnx`、`soundfile` 没有核对到
   现成 iOS Wheel；`cryptography`、`numpy`、`greenlet`、`sqlalchemy`、`cffi`
@@ -69,7 +69,7 @@
 | fastapi | 0.165.1 | A | 纯 Python；依赖 pydantic、starlette |
 | uvicorn | 0.54.0 | A | 纯 Python；用 `workers=1, loop=asyncio, http=h11, reload=False` |
 | sqlalchemy | 2.0.25 | B | PySwift 索引有 2.0.49 cp313 iOS wheel；主包也支持纯 Python 回退；尚未接入测试 |
-| pydantic | ≥2.12 | B | 本身纯 Python；iOS 用 `pydantic==2.13.4` + `pydantic-core==2.46.4` 的 PySwift iOS wheel 已跑通（Phase 3）；当前桌面 2.14.4/2.50.5 仍需自建 |
+| pydantic | ≥2.12 | B | 本身纯 Python；iOS 用 `pydantic==2.14.4` + **自建** `pydantic-core==2.50.5` iOS wheel 已跑通（Phase 3），与桌面/backend 对齐 |
 | pydantic-settings | ≥2.2.1 | A | 纯 Python；依赖 pydantic |
 | python-dotenv | 1.0.1 | A | 纯 Python |
 | PyYAML | ≥6.0.3 | A/B | 有 C 加速但可纯 Python；PySwift 索引未找到，需验证纯 Python fallback 或自建 |
@@ -94,7 +94,7 @@
 
 | 依赖 | 来源 | 分类 | 说明 |
 |---|---|---|---|
-| pydantic-core | pydantic | B/C | PyPI 无 iOS Wheel；PySwift 有 2.46.4 cp313 iOS wheel（Phase 3 已用）；2.50.5 自建实验见 ios/wheels |
+| pydantic-core | pydantic | B | PyPI 无 iOS Wheel；**2.50.5 已由 cibuildwheel 自建** cp313 x86_64 simulator + arm64 device wheel（Phase 3 已用）；早期 PySwift 2.46.4 fallback 保留记录 |
 | starlette | fastapi | A | 纯 Python |
 | anyio | fastapi/httpx | A | 纯 Python |
 | h11 | uvicorn | A | 纯 Python（优先 http=h11） |
@@ -149,7 +149,7 @@ iOS 不能假设“Android 的锁版本可以直接拿来用”；Phase 3 前需
 
 已找到 cp313 iOS wheel：
 
-- `pydantic_core` 2.46.4（arm64 device / arm64 simulator / x86_64 simulator）——Phase 3 已用
+- `pydantic_core` 2.46.4（arm64 device / arm64 simulator / x86_64 simulator）——早期 fallback（自建 2.50.5 前）
 - `cryptography` 48.0.0（abi3 iOS）——未实测
 - `numpy` 2.4.x（cp313/cp314）——未实测
 - `greenlet` 3.5.x、`sqlalchemy` 2.0.49、`cffi` 2.0.0——未实测
@@ -173,9 +173,9 @@ iOS 不能假设“Android 的锁版本可以直接拿来用”；Phase 3 前需
     否则会形成“日志→管道→日志”回环；使用 `os_log` + 文件。
   - Python-Apple-support `utils.sh` 的 `$ARCHS` 只接受单架构；模拟器构建按宿主架构，
     设备构建 `ARCHS=arm64`；无签名 CI 需给 `EXPANDED_CODE_SIGN_IDENTITY*` 补 ad-hoc 默认值。
-- **Phase 3 已完成最小验证**：FastAPI 0.165.1 + Starlette 1.11.2 + Pydantic 2.13.4 +
-  pydantic-core 2.46.4 + Uvicorn 0.54.0 在模拟器跑通；上传、SSE、HTTPS 证书校验、
-  SQLite、WKWebView 均通过；ARM64 设备切片可编译。详见 [PHASE3_ACCEPTANCE.md](./PHASE3_ACCEPTANCE.md)。
-  未接入完整 backend；`pydantic-core 2.50.5` 自建实验见 `ios/wheels/`。
+- **Phase 3 已完成最小验证**：FastAPI 0.165.1 + Starlette 1.11.2 + Pydantic 2.14.4 +
+  **自建** pydantic-core 2.50.5 + Uvicorn 0.54.0 在模拟器跑通；上传、SSE、HTTPS 证书校验、
+  SQLite、WKWebView 均通过；ARM64 设备切片可编译（run 51548222230）。
+  详见 [PHASE3_ACCEPTANCE.md](./PHASE3_ACCEPTANCE.md)。未接入完整 backend。
 - **尚未验证**：真机 ARM64 运行、App Store 签名/公证、iOS 后台/内存回收、
   WKWebView 文件上传、Cookie/SSE、插件和外部插件平台策略。

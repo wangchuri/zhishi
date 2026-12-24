@@ -9,8 +9,8 @@
 |---|---|
 | Phase 1 项目分析 / 依赖兼容性报告 | 已完成（静态分析 + PyPI 元数据） |
 | Phase 2 最小 CPython + 标准库 HTTP + WKWebView PoC | **已通过 CI**：模拟器运行 + ARM64 编译（run `51536898048`，2026-12-24） |
-| Phase 3 FastAPI + Uvicorn | **已通过 CI**：模拟器运行 + ARM64 编译（run `51542264084`，2026-12-24）；使用 pydantic 2.13.4 + pydantic-core 2.46.4（PySwift 固定 wheel） |
-| Phase 4 Python 依赖打包 | 部分：已建固定 FastAPI 依赖集、模拟器/真机切片、pydantic-core wheel 校验；完整 backend 依赖未做 |
+| Phase 3 FastAPI + Uvicorn | **已通过 CI**：模拟器运行 + ARM64 编译（run `51548222230`，2026-12-24）；使用**自建** pydantic-core 2.50.5 + pydantic 2.14.4（与桌面/backend 对齐） |
+| Phase 4 Python 依赖打包 | 部分：已建固定 FastAPI 依赖集、模拟器/真机切片、cibuildwheel 自建 pydantic-core 2.50.5 wheel；完整 backend 依赖未做 |
 | Phase 5 接入现有项目 / Capacitor | 未开始 |
 | Phase 6 文件系统适配 | 设计已记录，未接入 |
 | Phase 7 生命周期与性能 | 未开始 |

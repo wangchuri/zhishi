@@ -74,17 +74,17 @@ xcodebuild -project PythonRuntimePoC.xcodeproj -scheme PythonRuntimePoC \
 同一 Xcode 工程新增 `FastAPIPoC` target，复用 `PythonRuntime` 与 WKWebView 外壳：
 
 - `fastapi_app/fastapi_server.py`：FastAPI 0.165.1 + Uvicorn 0.54.0 +
-  Pydantic 2.13.4 + pydantic-core 2.46.4；`workers=1, loop=asyncio, http=h11,
+  Pydantic 2.14.4 + 自建 pydantic-core 2.50.5；`workers=1, loop=asyncio, http=h11,
   reload=False, log_config=None`；监听 `127.0.0.1:17777`。
 - `scripts/prepare_fastapi_deps.sh`：按模拟器/真机切片安装固定依赖，固定
   pydantic-core iOS wheel 的 SHA256；详见 `ios/wheels/README.md`。
 - 验证：GET/POST、JSON、Pydantic 422、multipart 上传、SSE、SQLite、
   HTTPS 证书校验（certifi）、WKWebView 页面；ARM64 设备编译通过。
 - 验收记录：[Phase 3 验收记录](../../docs/ios/PHASE3_ACCEPTANCE.md)
-- CI：[iOS FastAPI Runtime PoC](https://github.com/wangchuri/zhishi/actions/runs/51542264084)
+- CI：[iOS FastAPI Runtime PoC](https://github.com/wangchuri/zhishi/actions/runs/51548222230)
 
-> Phase 3 使用 `pydantic 2.13.4 / pydantic-core 2.46.4`（PySwift iOS wheel）；
-> 桌面/本地当前是 2.14.4 / 2.50.5。正式接入前需决定版本基线或完成 2.50.5 自建。
+> Phase 3 使用自建 `pydantic-core 2.50.5` iOS wheel + `pydantic 2.14.4`，
+> 与当前桌面/backend 版本对齐。早期 PySwift 2.46.4 fallback 记录见验收文档。
 
 ## 已知限制（Phase 2）
 

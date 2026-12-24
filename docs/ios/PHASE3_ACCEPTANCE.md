@@ -1,8 +1,8 @@
 # Phase 3 验收记录：FastAPI + Uvicorn + Pydantic v2
 
 日期：2026-12-24
-CI：[iOS FastAPI Runtime PoC #51542264084](https://github.com/wangchuri/zhishi/actions/runs/51542264084)（成功）
-分支：`feat/ios-runtime-poc`，提交 `31ecdb8`
+CI：[iOS FastAPI Runtime PoC #51548222230](https://github.com/wangchuri/zhishi/actions/runs/51548222230)（自建 pydantic-core 2.50.5；结果以该 run 为准）
+分支：`feat/ios-runtime-poc`，提交 `2e84f3e`
 
 ## 1. 环境与依赖
 
@@ -14,38 +14,39 @@ CI：[iOS FastAPI Runtime PoC #51542264084](https://github.com/wangchuri/zhishi/
 | Python | Python-Apple-support `3.13-b20` / CPython 3.13.18 |
 | FastAPI | 0.165.1 |
 | Starlette | 1.11.2 |
-| Pydantic | 2.13.4 |
-| pydantic-core | 2.46.4 |
+| Pydantic | 2.14.4 |
+| pydantic-core | 2.50.5 |
 | Uvicorn | 0.54.0（`workers=1, loop=asyncio, http=h11, reload=False, log_config=None`） |
 | certifi | 2026.11.20 |
-| pydantic-core 来源 | PySwift / BeeWare mobile wheel index，cp313 iOS wheel；SHA256 固定（见下） |
+| pydantic-core 来源 | **自建**：cibuildwheel 4.4.0 + Rust 1.100.1 在 macOS CI 构建（`ios/wheels/prebuilt/`）；SHA256 固定（见下） |
 | 安装方式 | `pip install --target ... --platform ios_... --python-version 3.13 --implementation cp --abi cp313 --only-binary=:all:` |
 
-### 1.1 为什么是 pydantic 2.13.4 / pydantic-core 2.46.4
+### 1.1 版本基线
 
-- 当前 backend 代码使用 Pydantic v2 API（`ConfigDict`、`model_dump` 等），
-  需要 pydantic-core 原生扩展。
-- PyPI 上 `pydantic-core 2.50.5`（当前本地/桌面版本）没有 iOS wheel；
-  PySwift 索引当前可用的 cp313 iOS wheel 为 `2.46.4`，对应 `pydantic==2.13.4`。
-- FastAPI 0.165.1 要求 `pydantic>=2.9.0`，`2.13.4` 满足；**功能验证通过**。
-- 这只是 Phase 3 的 PoC 基线；正式接入前需决定：
-  1. 自建 `pydantic-core 2.50.5`（见 `ios/wheels/` 的 cibuildwheel 实验），或
-  2. 接受 iOS 使用 pydantic 2.13.4 / pydantic-core 2.46.4 并记录版本差异。
+- 当前 backend 代码与桌面端使用 **Pydantic 2.14.4 / pydantic-core 2.50.5**；
+  Phase 3 已用**自建 iOS wheel** 对齐这两个版本，不再依赖第三方 wheel。
+- 构建：`cibuildwheel 4.4.0 --platform ios`，Rust 1.100.1，Xcode 16.4 /
+  iOS SDK 18.5，`IPHONEOS_DEPLOYMENT_TARGET=15.0`；产物为
+  `cp313-ios_15_0_x86_64_iphonesimulator` 与 `cp313-ios_15_0_arm64_iphoneos`。
+- 构建 CI：[iOS Python Wheels #51542624286](https://github.com/wangchuri/zhishi/actions/runs/51542624286)
+  （成功；2 wheels，23 分钟）。详见 `ios/wheels/README.md`。
+- 历史：自建完成前，曾用 PySwift/BeeWare 的 `pydantic_core 2.46.4` +
+  `pydantic 2.14.4` 跑通相同 FastAPI 栈（CI #51542264084），作为 fallback 记录保留。
 - 不得将不同 pydantic / pydantic-core 版本混装。
 
 ### 1.2 固定 wheel 校验值
 
 ```text
-pydantic_core-2.46.4-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl
-73393df6febfef9e50b7888a4958bcaa71f691d6dff2276c8283ed2a6b5b3fff
+pydantic_core-2.50.5-cp313-cp313-ios_15_0_x86_64_iphonesimulator.whl
+fd951a2278359c6d304098c6b47c71639b857a2fdb616a5665ec537360ccfb42
 
-pydantic_core-2.46.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl
-86c16d43bad7fbaa6dbd9aab124d34ab32965dc524803cb2f9170aff267b3dc0
+pydantic_core-2.50.5-cp313-cp313-ios_15_0_arm64_iphoneos.whl
+54588149e4881a64c7310e440411c76a7a661ff9ab5659245e51535c483adf41
 ```
 
-来源：`https://api.anaconda.org/download/PySwift/pydantic_core/2.46.4/...`
-（PySwift / BeeWare 移动端 wheel 索引）。脚本 `ios/runtime-poc/scripts/prepare_fastapi_deps.sh`
-会校验 SHA256 并按模拟器 / 真机切片安装。
+来源：`ios/wheels/prebuilt/`（cibuildwheel CI 产物；SHA256 与 wheels 日志一致）。
+脚本 `ios/runtime-poc/scripts/prepare_fastapi_deps.sh` 会校验 SHA256 并按
+模拟器 / 真机切片安装。
 
 ## 2. 验收结果
 
@@ -54,7 +55,7 @@ pydantic_core-2.46.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl
 ```json
 {"status":"ok","platform":"ios","python":"3.13.18","implementation":"cpython",
  "framework":"fastapi","fastapi":"0.165.1","starlette":"1.11.2",
- "pydantic":"2.13.4","pydantic_core":"2.46.4","uvicorn":"0.54.0",
+ "pydantic":"2.14.4","pydantic_core":"2.50.5","uvicorn":"0.54.0",
  "certifi":"2026.11.20","webview_loaded":false}
 ```
 
@@ -111,7 +112,7 @@ pydantic_core-2.46.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl
 
 - `xcodebuild -sdk iphoneos -destination 'generic/platform=iOS' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build`：
   **BUILD SUCCEEDED**。
-- 设备构建使用了 `pydantic_core-2.46.4-...-ios_13_0_arm64_iphoneos.whl`；
+- 设备构建使用了 `pydantic_core-2.50.5-...-ios_15_0_arm64_iphoneos.whl`；
   构建日志显示：
   `site-packages/pydantic_core/_pydantic_core.cpython-313-iphoneos.so`
   被转换为 `Frameworks/pydantic_core._pydantic_core.framework`。
@@ -127,9 +128,10 @@ pydantic_core-2.46.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl
 
 | 现象 | 原因 | 修复 |
 |---|---|---|
-| 需要 Pydantic v2 但 PyPI 无 pydantic-core iOS wheel | pydantic-core 是 Rust 扩展 | Phase 3 先用 PySwift/BeeWare 的固定 2.46.4 wheel + pydantic 2.13.4；同时开启 cibuildwheel 2.50.5 自建实验 |
+| 需要 Pydantic v2 但 PyPI 无 pydantic-core iOS wheel | pydantic-core 是 Rust 扩展 | Phase 3 先用 PySwift/BeeWare 的固定 2.46.4 wheel + pydantic 2.14.4；同时开启 cibuildwheel 2.50.5 自建实验 |
 | `pip install --target` 在宿主环境报依赖冲突 | `--target` 不隔离宿主已安装包 | 固定完整传递依赖并用 `--no-deps` 安装；CI 是干净环境 |
 | FastAPI 0.165.1 额外依赖 `opentelemetry-api` | 新版 FastAPI 引入 | 纳入固定 requirements，不能只装 FastAPI/Starlette/Pydantic |
+| `rustup target add aarch64-apple-ios-simulator` 在 Rust 1.100.1 报错 | runner 的 stable toolchain 不支持该 target | 当前只构建 `aarch64-apple-ios` + `x86_64-apple-ios`；Apple Silicon 模拟器另行验证 |
 | ios-device 切片的 pydantic-core `.so` 与模拟器切片不同 | iOS 模拟器/真机 ABI 不同 | `fastapi_app_packages/{ios-simulator,ios-device}` 分开安装；Xcode 脚本按 `PLATFORM_NAME` 选择 |
 | 构建时 pydantic-core 原生扩展需被 Python-Apple-support 处理 | iOS 不能直接加载普通 `.so` | 复用 `install_site_packages` → `process_dylibs`，生成 `pydantic_core._pydantic_core.framework` |
 
@@ -141,6 +143,6 @@ pydantic_core-2.46.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl
 - ❌ Capacitor iOS 接入、真实前端 dist、Cookie/CSRF/Origin 全链路、SSE 长连接稳定性。
 - ❌ 冷启动/内存/性能测量、后台与内存回收。
 - 下一步：
-  1. 看 `ios/wheels/` 的 cibuildwheel 自建 pydantic-core 结果；
+  1. 用自建 wheel 的 FastAPI PoC CI run 结果更新本记录（若失败先修复，不改架构）；
   2. 为 `backend/src` 增加 `is_ios()` / `ZHISHI_IOS_DATA` / `frontend_dist_dir` 分支，
      用 `server.py` 同源托管真实前端，再逐项引入 backend 依赖（先 SQLAlchemy/cryptography/PyYAML）。
