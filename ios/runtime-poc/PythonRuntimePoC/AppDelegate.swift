@@ -90,7 +90,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
                 }
             }
         )
-        waitForHealth(attempts: 60)
+        waitForHealth(attempts: 300)
     }
 
     private func updateStatus(_ text: String) {
