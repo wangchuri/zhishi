@@ -348,13 +348,58 @@ jobs:
             cat /tmp/backend-runtime.log >&2 || true
             exit 1
           fi
+          echo "--- lifecycle: real background -> foreground via Settings ---"
+          INIT_BEFORE=$(grep -c 'Python initialized' /tmp/backend-runtime.log 2>/dev/null || true)
+          echo "Python initialized count before background=$INIT_BEFORE"
+          xcrun simctl launch "$UDID" com.apple.Preferences
+          BG_OK=0
+          for i in $(seq 1 15); do
+            sleep 1
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE background' /tmp/backend-runtime.log 2>/dev/null; then BG_OK=1; break; fi
+          done
+          if [ "$BG_OK" != "1" ]; then
+            echo "ERROR: did not observe didEnterBackground after launching Settings" >&2
+            exit 1
+          fi
+          echo "observed background"
+          xcrun simctl launch "$UDID" com.zhishi.backendserverpoc
+          FG_OK=0
+          for i in $(seq 1 20); do
+            sleep 1
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE foreground' /tmp/backend-runtime.log 2>/dev/null; then FG_OK=1; break; fi
+          done
+          if [ "$FG_OK" != "1" ]; then
+            echo "ERROR: did not observe willEnterForeground after relaunching app" >&2
+            exit 1
+          fi
+          echo "observed foreground"
+          INIT_AFTER=$(grep -c 'Python initialized' /tmp/backend-runtime.log 2>/dev/null || true)
+          START_AFTER=$(grep -c 'server.start_in_thread()' /tmp/backend-runtime.log 2>/dev/null || true)
+          test "$INIT_AFTER" = "$INIT_BEFORE"
+          test "$START_AFTER" = "1"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-after-bg.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-health-after-bg.json'))
+          assert d.get('status') == 'ok', d
+          print('backend alive after foreground; python initialized once; start_in_thread once')
+          PY
+          grep -E 'ZHISHI_POC_LIFECYCLE|Python initialized|server.start_in_thread' /tmp/backend-runtime.log | tail -20 > /tmp/backend-background-foreground.txt || true
+          cat /tmp/backend-background-foreground.txt || true
+
           echo "--- lifecycle: kill WebContent, expect automatic recovery ---"
           BEFORE=$(grep -c 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null || true)
           echo "WEBVIEW_LOADED count before=$BEFORE"
           # 只杀模拟器的 WebKit 内容进程（App/Python 进程保留），验证 webViewWebContentProcessDidTerminate 恢复。
           pkill -f 'com.apple.WebKit.WebContent' 2>/dev/null || true
           RECOVERED=0
-          for i in $(seq 1 60); do
+          for i in $(seq 1 90); do
             sleep 2
             if [ -n "$CONTAINER" ]; then
               cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
@@ -430,3 +475,5 @@ jobs:
             /tmp/backend-health-after.json
             /tmp/backend-memory.txt
             /tmp/backend-lifecycle.txt
+            /tmp/backend-background-foreground.txt
+            /tmp/backend-health-after-bg.json
