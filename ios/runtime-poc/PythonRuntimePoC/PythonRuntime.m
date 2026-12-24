@@ -97,6 +97,7 @@
 
 - (void)runPython:(NSDictionary *)args {
     @autoreleasepool {
+        double _t0 = [NSDate timeIntervalSinceReferenceDate];
         NSString *resourcePath = args[@"resourcePath"] ?: @"";
         NSString *dataDir = args[@"dataDir"] ?: @"";
         NSInteger port = [args[@"port"] integerValue] ?: 17777;
@@ -186,7 +187,7 @@
             return;
         }
 
-        [self appendLog:[NSString stringWithFormat:@"Python initialized: %s", Py_GetVersion()]];
+        [self appendLog:[NSString stringWithFormat:@"Python initialized: %s (+%.0f ms)", Py_GetVersion(), ([NSDate timeIntervalSinceReferenceDate] - _t0) * 1000.0]];
         // PyConfig.module_search_paths 在 iOS 上实测没有带进 sys.path；
         // 初始化后显式插入 app 目录，保证 server.py 可导入。
         PyObject *sysPathList = PySys_GetObject("path");
@@ -208,6 +209,7 @@
             }
         }
 
+        [self appendLog:[NSString stringWithFormat:@"Importing %@ (+%.0f ms)", moduleName, ([NSDate timeIntervalSinceReferenceDate] - _t0) * 1000.0]];
         PyObject *server = PyImport_ImportModule(moduleName.UTF8String);
         if (server == NULL) {
             PyObject *excType = NULL;
@@ -249,6 +251,7 @@
             Py_DECREF(result);
         }
         Py_DECREF(server);
+        [self appendLog:[NSString stringWithFormat:@"start_in_thread returned (+%.0f ms)", ([NSDate timeIntervalSinceReferenceDate] - _t0) * 1000.0]];
 
         // 释放 GIL，让 Python 里的 HTTP 服务线程继续执行。
         // 该 NSThread 保持存活直到进程退出；iOS 上不主动 finalize 解释器。

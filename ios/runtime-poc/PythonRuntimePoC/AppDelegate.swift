@@ -8,6 +8,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
     private var webView: WKWebView?
     private var statusLabel: UILabel?
     private var didLoadLocalPage = false
+    private var appStartedAt = Date()
+    private var healthStartedAt = Date()
 
     func application(
         _ application: UIApplication,
@@ -41,7 +43,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         self.webView = webView
         self.statusLabel = label
 
+        appStartedAt = Date()
         NSLog("ZHISHI_POC_START resource=%@", Bundle.main.resourcePath ?? "")
+        registerLifecycleObservers()
         startPythonRuntime()
         return true
     }
@@ -79,6 +83,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
            !appDir.isEmpty {
             setenv("ZHISHI_IOS_APP_DIR", appDir, 1)
         }
+        healthStartedAt = Date()
         PythonRuntime.shared().start(
             withResourcePath: resourcePath,
             dataDir: dataURL.path,
@@ -100,8 +105,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
     private func waitForHealth(attempts: Int) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            for _ in 0..<attempts {
+            for attempt in 1...attempts {
                 if self.healthIsReady() {
+                    NSLog("ZHISHI_POC_HEALTH_READY attempt=\(attempt) elapsed_ms=%.0f", Date().timeIntervalSince(self.healthStartedAt) * 1000.0)
                     DispatchQueue.main.async {
                         self.statusLabel?.text = "本地后端已就绪，正在加载页面…"
                         self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
@@ -138,7 +144,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         guard !didLoadLocalPage else { return }
         didLoadLocalPage = true
         statusLabel?.isHidden = true
-        NSLog("ZHISHI_POC_WEBVIEW_LOADED")
+        NSLog("ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -153,5 +159,55 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
     ) {
         updateStatus("本地页面加载失败：\(error.localizedDescription)")
         NSLog("ZHISHI_POC_WEBVIEW_PROVISIONAL_FAILED %@", error.localizedDescription)
+    }
+
+    // MARK: - iOS 生命周期（Phase 7）
+
+    private func registerLifecycleObservers() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(appWillEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(appMemoryWarning), name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+    }
+
+    @objc private func appDidEnterBackground() {
+        // iOS 可能在后台挂起/回收进程；不假设 backend 能永久后台运行，也不重复初始化解释器。
+        NSLog("ZHISHI_POC_LIFECYCLE background")
+    }
+
+    @objc private func appWillEnterForeground() {
+        NSLog("ZHISHI_POC_LIFECYCLE foreground")
+        // 只重新检查/加载页面；PythonRuntime 单例保证不会第二次初始化或再起一个服务。
+        reloadLocalPageIfNeeded()
+    }
+
+    @objc private func appMemoryWarning() {
+        // 由系统决定是否回收进程；先记录，避免静默忽略。
+        NSLog("ZHISHI_POC_LIFECYCLE memory_warning")
+    }
+
+    /// WKWebView 内容进程可能被系统单独回收（App 进程仍在）。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        NSLog("ZHISHI_POC_LIFECYCLE webcontent_terminated")
+        didLoadLocalPage = false
+        reloadLocalPageIfNeeded()
+    }
+
+    private func reloadLocalPageIfNeeded() {
+        guard !didLoadLocalPage else {
+            NSLog("ZHISHI_POC_LIFECYCLE reload_not_needed")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            guard self.healthIsReady() else {
+                NSLog("ZHISHI_POC_LIFECYCLE reload_skipped_backend_not_ready")
+                return
+            }
+            DispatchQueue.main.async {
+                self.statusLabel?.isHidden = false
+                self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
+            }
+        }
     }
 }

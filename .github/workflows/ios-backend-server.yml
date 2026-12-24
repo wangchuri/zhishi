@@ -79,6 +79,15 @@ jobs:
           cp -R frontend/dist ios/runtime-poc/fastapi_app/web
           test -f ios/runtime-poc/fastapi_app/web/index.html
 
+      - name: Precompile Python app bytecode (3.13, unchecked-hash)
+        run: |
+          # Runtime is CPython 3.13; host setup-python is also 3.13.
+          # Precompile backend/frontend-server *.py to .pyc so iOS startup does not
+          # parse all sources from the read-only bundle. unchecked-hash avoids
+          # mtime invalidation when Xcode copies the bundle.
+          python3 -m compileall -q -f --invalidation-mode unchecked-hash ios/runtime-poc/fastapi_app
+          echo "pyc files: $(find ios/runtime-poc/fastapi_app -name '*.pyc' | wc -l | tr -d ' ')"
+
       - name: Build BackendServerPoC simulator app
         run: |
           set -o pipefail

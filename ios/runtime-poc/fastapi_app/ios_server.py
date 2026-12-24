@@ -21,7 +21,9 @@ from pathlib import Path
 logger = logging.getLogger("zhishi.ios")
 
 PORT = int(os.environ.get("ZHISHI_IOS_PORT") or 17777)
+_BOOT_T0 = time.perf_counter()
 _STARTED_AT = time.time()
+_FIRST_HEALTH_MS = None
 
 
 def _default_zhixu_base() -> str:
@@ -73,12 +75,15 @@ def _prepare_env() -> Path:
 
 
 _DATA_DIR = _prepare_env()
-logger.info("iOS 数据目录：%s", _DATA_DIR)
+_ENV_MS = round((time.perf_counter() - _BOOT_T0) * 1000, 1)
+logger.info("iOS 数据目录：%s（env %.1f ms）", _DATA_DIR, _ENV_MS)
 
 # 配置与路径准备好之后才能 import 真后端（config 是模块级单例）。
+_IMPORT_T0 = time.perf_counter()
 from src.main import app  # noqa: E402
+_IMPORT_MS = round((time.perf_counter() - _IMPORT_T0) * 1000, 1)
 
-logger.info("真后端已加载：%d 条路由", len(app.routes))
+logger.info("真后端已加载：%d 条路由（import %.1f ms）", len(app.routes), _IMPORT_MS)
 
 # 真后端的 /health 在 SPA catch-all 之前注册；这里覆盖为 iOS 平台信息。
 app.router.routes[:] = [
@@ -88,12 +93,21 @@ app.router.routes[:] = [
 
 @app.get("/health")
 def health() -> dict:
+    global _FIRST_HEALTH_MS
+    now = time.perf_counter()
+    if _FIRST_HEALTH_MS is None:
+        _FIRST_HEALTH_MS = round((now - _BOOT_T0) * 1000, 1)
     return {
         "status": "ok",
         "platform": "ios",
         "python": os.sys.version.split()[0],
         "uptime_seconds": round(time.time() - _STARTED_AT, 1),
         "routes": len(app.routes),
+        "boot_ms": {
+            "env": _ENV_MS,
+            "backend_import": _IMPORT_MS,
+            "to_first_health": _FIRST_HEALTH_MS,
+        },
     }
 
 
