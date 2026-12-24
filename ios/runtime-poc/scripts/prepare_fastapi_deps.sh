@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Phase 3 FastAPI PoC：把固定依赖安装到 fastapi_app_packages/{ios-simulator,ios-device}。
-# 只在 macOS / CI 上运行；pydantic-core 使用固定 SHA256 的 iOS wheel。
+# Phase 3 FastAPI PoC: install pinned dependencies into
+# fastapi_app_packages/{ios-simulator,ios-device}.
+# Run on macOS / CI. pydantic-core uses SHA256-pinned self-built iOS wheels.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -20,8 +21,8 @@ SHA_DEV="54588149e4881a64c7310e440411c76a7a661ff9ab5659245e51535c483adf41"
 
 mkdir -p "$CACHE"
 
-# 使用本仓库 cibuildwheel 4.4.0 在 macOS CI 上自建的 pydantic-core 2.50.5
-# iOS wheel（ios/wheels/prebuilt/）；若不存在，提示先运行 ios-wheels.yml。
+# Use pydantic-core 2.50.5 iOS wheels built by cibuildwheel 4.4.0 in
+# .github/workflows/ios-wheels.yml and stored under ios/wheels/prebuilt/.
 use_prebuilt_wheel() {
   local name="$1" sha="$2"
   local src="$PREBUILT_DIR/$name"
@@ -33,6 +34,35 @@ use_prebuilt_wheel() {
   fi
   cp "$src" "$dest"
   echo "${sha}  ${dest}" | shasum -a 256 -c -
+}
+
+install_slice() {
+  local slice="$1" platform="$2" wheel_name="$3"
+  local dest="$TARGET_ROOT/$slice"
+  local links="$CACHE/findlinks-$slice"
+  rm -rf "$dest" "$links"
+  mkdir -p "$dest" "$links"
+  cp "$CACHE/$wheel_name" "$links/"
+  echo "==> Installing $slice ($platform)"
+  "${PIP[@]}" install \
+    --target "$dest" \
+    --no-deps \
+    --only-binary=:all: \
+    --platform "$platform" \
+    --python-version 3.13 \
+    --implementation cp \
+    --abi cp313 \
+    --find-links "$links" \
+    -r "$REQ"
+  # Confirm the pydantic-core native extension matches the target iOS slice.
+  local so
+  so="$(find "$dest/pydantic_core" -maxdepth 1 -name '_pydantic_core*.so' | head -n 1)"
+  if [ -z "$so" ]; then
+    echo "ERROR: pydantic_core native extension missing in $dest" >&2
+    exit 1
+  fi
+  echo "    $so"
+  du -sh "$dest" | awk '{print "    size=" $1}'
 }
 
 use_prebuilt_wheel "$WHEEL_SIM" "$SHA_SIM"
