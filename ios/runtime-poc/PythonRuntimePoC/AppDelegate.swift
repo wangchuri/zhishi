@@ -110,6 +110,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
                     NSLog("ZHISHI_POC_HEALTH_READY attempt=\(attempt) elapsed_ms=%.0f", Date().timeIntervalSince(self.healthStartedAt) * 1000.0)
                     DispatchQueue.main.async {
                         self.statusLabel?.text = "本地后端已就绪，正在加载页面…"
+                        NSLog("ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
                         self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
                     }
                     return
@@ -138,6 +139,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         }.resume()
         _ = semaphore.wait(timeout: .now() + 2.5)
         return ready
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        NSLog("ZHISHI_POC_WEBVIEW_DID_START elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        NSLog("ZHISHI_POC_WEBVIEW_DID_COMMIT elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

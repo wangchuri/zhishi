@@ -348,6 +348,33 @@ jobs:
             cat /tmp/backend-runtime.log >&2 || true
             exit 1
           fi
+          echo "--- lifecycle: kill WebContent, expect automatic recovery ---"
+          BEFORE=$(grep -c 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null || true)
+          echo "WEBVIEW_LOADED count before=$BEFORE"
+          # 只杀模拟器的 WebKit 内容进程（App/Python 进程保留），验证 webViewWebContentProcessDidTerminate 恢复。
+          pkill -f 'com.apple.WebKit.WebContent' 2>/dev/null || true
+          RECOVERED=0
+          for i in $(seq 1 60); do
+            sleep 2
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE webcontent_terminated' /tmp/backend-runtime.log 2>/dev/null; then
+              AFTER=$(grep -c 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null || true)
+              if [ "$AFTER" -gt "$BEFORE" ]; then
+                echo "WebContent terminated; WKWebView reloaded (loaded count $BEFORE -> $AFTER) after $((i*2))s"
+                RECOVERED=1; break
+              fi
+            fi
+          done
+          grep -E 'ZHISHI_POC_LIFECYCLE|ZHISHI_POC_WEBVIEW_LOADED|ZHISHI_POC_WEBVIEW_LOAD_REQUESTED' /tmp/backend-runtime.log | tail -20 > /tmp/backend-lifecycle.txt || true
+          cat /tmp/backend-lifecycle.txt || true
+          if [ "$RECOVERED" != "1" ]; then
+            echo "ERROR: WebContent termination did not recover WKWebView" >&2
+            exit 1
+          fi
+          echo "POC_LIFECYCLE_WEBVIEW_RECOVERY_OK"
+
           ps -axo pid,rss,comm | grep -E 'BackendServerPoC|WebContent|WebKit' | grep -v grep > /tmp/backend-memory.txt || true
           echo "--- process memory (host ps, KB) ---"; cat /tmp/backend-memory.txt || true
           echo "POC_BACKEND_SERVER_OK"
@@ -402,3 +429,4 @@ jobs:
             /tmp/backend-runtime.log
             /tmp/backend-health-after.json
             /tmp/backend-memory.txt
+            /tmp/backend-lifecycle.txt
