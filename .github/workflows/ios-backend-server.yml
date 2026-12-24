@@ -12,6 +12,7 @@ on:
       - "ios/runtime-poc/project.yml"
       - "ios/runtime-poc/PythonRuntimePoC/**"
       - "ios/runtime-poc/BackendServerPoC/**"
+      - "ios/runtime-poc/fixtures/**"
       - "ios/runtime-poc/backend_requirements_ios.txt"
       - "ios/wheels/**"
       - "backend/src/**"
@@ -269,6 +270,52 @@ jobs:
           print('kb documents ok')
           PY
 
+          echo "--- real upload: TXT (parse + persist) ---"
+          printf 'Zhishi iOS local KB upload test. 本地知识库上传验证，包含中文与 English text.' > /tmp/ios-upload-note.txt
+          curl -fsS --max-time 40 -b /tmp/backend-cookies.txt \
+            -F 'file=@/tmp/ios-upload-note.txt;type=text/plain' -F 'collection_id=default-study' \
+            http://127.0.0.1:17777/api/v1/kb/upload > /tmp/backend-upload-txt.json
+          cat /tmp/backend-upload-txt.json; echo
+          TXT_ID=$(python3 -c 'import json; print(json.load(open("/tmp/backend-upload-txt.json")).get("document_id",""))')
+          test -n "$TXT_ID"
+          curl -fsS --max-time 40 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/kb/documents/$TXT_ID/content" > /tmp/backend-txt-content.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-txt-content.json'))
+          assert 'Zhishi iOS local KB upload test' in d.get('content',''), d
+          assert '本地知识库上传验证' in d.get('content',''), d
+          print('txt upload content ok')
+          PY
+
+          echo "--- real upload: PDF (pdfminer text + segments) ---"
+          curl -fsS --max-time 60 -b /tmp/backend-cookies.txt \
+            -F 'file=@fixtures/ios-paper.pdf;type=application/pdf' -F 'collection_id=default-study' \
+            http://127.0.0.1:17777/api/v1/kb/upload > /tmp/backend-upload-pdf.json
+          cat /tmp/backend-upload-pdf.json; echo
+          PDF_ID=$(python3 -c 'import json; print(json.load(open("/tmp/backend-upload-pdf.json")).get("document_id",""))')
+          test -n "$PDF_ID"
+          PDF_OK=0
+          for i in $(seq 1 45); do
+            curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+              "http://127.0.0.1:17777/api/v1/kb/documents/$PDF_ID/segments" > /tmp/backend-pdf-segments.json 2>/dev/null || true
+            if python3 -c "import json; d=json.load(open('/tmp/backend-pdf-segments.json')); raise SystemExit(0 if d.get('segment_status')=='completed' and 'Zhishi iOS PDF upload test' in json.dumps(d,ensure_ascii=False) else 1)" 2>/dev/null; then
+              PDF_OK=1; break
+            fi
+            sleep 2
+          done
+          cat /tmp/backend-pdf-segments.json; echo
+          test "$PDF_OK" = "1"
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/kb/documents/$PDF_ID/content" > /tmp/backend-pdf-content.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-pdf-content.json'))
+          assert 'Second line: local knowledge base upload' in d.get('content',''), d
+          print('pdf upload content ok (pdfminer path)')
+          PY
+          echo "uploads ok: txt=$TXT_ID pdf=$PDF_ID"
+
           echo "--- WKWebView loaded real frontend ---"
           CONTAINER=$(xcrun simctl get_app_container "$UDID" com.zhishi.backendserverpoc data 2>/dev/null || true)
           if [ -n "$CONTAINER" ]; then
@@ -332,4 +379,9 @@ jobs:
             /tmp/backend-english-decks.json
             /tmp/backend-kb-collections.json
             /tmp/backend-kb-documents.json
+            /tmp/backend-upload-txt.json
+            /tmp/backend-upload-pdf.json
+            /tmp/backend-txt-content.json
+            /tmp/backend-pdf-segments.json
+            /tmp/backend-pdf-content.json
             /tmp/backend-runtime.log
