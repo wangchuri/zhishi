@@ -41,7 +41,7 @@ CI：[iOS Real Backend Server PoC #51615146761](https://github.com/wangchuri/zhi
 - PDF 图片：`extract_pdf_images` 在 iOS 上明确返回 `{}` 并 warning：
   “iOS PDF 图片提取尚未接入（PDFKit 桥接待做），本次跳过内嵌图片”；
 - 新增依赖：`pdfminer.six==20260107`、`pypdf==6.16.1`、`fsrs==6.3.4`（纯 Python）；
-- **注意**：PDF 图片能力尚未移植，不能把它当成已经支持；DOCX（lxml）仍未支持。
+- **注意**：PDF 图片能力尚未移植；DOCX 完整排版/图片（lxml/python-docx）仍未支持，纯文本已走 stdlib 降级（见 1.7）。
 
 ### 1.4 单测
 
@@ -74,7 +74,7 @@ CI：[iOS Real Backend Server PoC #51615146761](https://github.com/wangchuri/zhi
 | `fixtures/ios-paper.pdf`（1171 字节，2 行文本） | 上传 → 200，初始 `processing`；轮询 `segments` 到 `segment_status=completed`、`total=1`；`content` 完整包含两行文本（pdfminer 分支），`pdf_page_count=1`、`has_raw_file=true` |
 
 - 这一步真实使用了文件上传、PDF 文本提取、文档分段、SQLite 持久化与 FTS5 检索降级路径；
-- PDF 内嵌图片仍按 iOS 降级规则跳过（本 fixture 无图）；DOCX/lxml 未测；
+- PDF 内嵌图片仍按 iOS 降级规则跳过（本 fixture 无图）；DOCX 文本降级见 1.7；
 - `/health` 本轮 `uptime_seconds=34.8`；设备 ARM64 编译通过。
 
 ## 1.7 iOS DOCX 文本降级与真实上传（run 51615146761）
