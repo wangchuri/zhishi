@@ -440,6 +440,47 @@ ZHISHI_POC_HEALTH_READY   elapsed_ms=46247  ← backend ready（首次 health 26
   - **不能据此宣称 iOS 启动已改善**；需要固定镜像/多轮 A/B，并考虑进一步推迟/取消后台 KB 预热或拆 tina/plugins/agents。
 - 全业务/上传/生命周期 smoke 仍通过；SPA fallback 正常。
 
+## 3.10 第十一轮：继续 lazy LLM/agent 路由（run 51773747664）
+
+在 lazy KB/parse 基础上，继续把会拉入 `core.llm` / agents / chat 服务的路由改为按需加载：
+
+- 延迟加载：`questions`、`chat`、`tutor`、`companion`、`quiz`、`study-plan`、
+  `learning`（reports/training/dashboard suggestions）、`onboarding`（me/profile、onboarding/session）；
+- 启动时路由约 61（host）/ 63（iOS 带 web）；首次请求命中相应前缀时才 include；
+  `/openapi.json`、`/docs` 触发全部；SPA catch-all 顺序保持正确；
+- 只有 KB/parse 会先 `_ensure_kb_ready()`；chat/questions 等不会无谓拉 KB 初始化；
+- host（Windows）`import src.main` 进一步 **约 1.85s → 1.52s**（最初 5.3s）；`core.llm` 不在启动 import；
+- 后端全量：**1318 passed, 1 skipped**（196.20s）；
+- CI 业务/上传/生命周期 smoke 全部通过。
+
+### iOS 实测（run 51773747664，单次，仍高度波动）
+
+```json
+{"routes":63,"boot_ms":{"env":2.9,"backend_import":25070.2,"to_first_health":31215.4},
+ "memory":{"maxrss":207364096,"unit":"bytes"},
+ "optional":{"lxml":"6.1.3","docx":"1.2.0","numpy_loaded":false}}
+```
+
+```text
+ZHISHI_POC_BOOT_READY 4902ms
+ZHISHI_POC_WEBVIEW_LOADED 22612ms
+ZHISHI_POC_HEALTH_READY 34825ms
+```
+
+- 本轮 iOS 首屏 22.6s、backend import 25.07s / health 31.2s，**比上一轮更慢**；
+- 这已是连续多轮出现 10–25s import、5.8–22.6s 首屏、甚至 73–153s 异常；
+  **iOS 单次 CI 已不适合判断优化效果**；host import 的下降（5.3→1.52s）是稳定的代码级证据，
+  但 iOS/Android 实际体验需固定设备/镜像多轮测量；
+- 内存：初始 maxrss 207.4MB；ps App≈247MB、WebContent≈168MB、Networking≈39MB、GPU≈30MB；
+  本轮恢复耗时约 153s（异常高，非稳定指标）。
+
+### 结论
+
+- 按需加载链路已覆盖 numpy、KB/parse、LLM/agent 路由；
+- 继续盲目加 lazy 不解决问题，下一步应做 **固定环境多轮 A/B + Android 实测**；
+- 仍需拆的重启动依赖：`tina`/插件注册（Tools 初始化）、`plugins.registry`、若干 services；
+- 真机 XR 未测；部署需 Mac/Xcode/签名。
+
 ## 4. 仍未验证 / 下一步
 
 - ❌ 内存：Python 进程 RSS、峰值、WebView 内容进程内存、PDF 解析/模型推理峰值；
