@@ -2,7 +2,7 @@
 
 日期：2026-12-25
 分支：`feat/ios-runtime-poc`
-代码验证基线：`b1feb5c`（CI 成功 run `51712700464`）；本文件与后续文档提交在其后
+代码验证基线：`7e7aa75`（CI 成功 run `51720034184`）；本文件与后续文档提交在其后
 PR：[#22](https://github.com/wangchuri/zhishi/pull/22)（Draft）
 
 > 结论：**iOS 模拟器上的本地 Python 运行时、真实 FastAPI/前端/业务/上传/生命周期链路已实现并经 macOS CI 验证**；
@@ -16,7 +16,8 @@ PR：[#22](https://github.com/wangchuri/zhishi/pull/22)（Draft）
 | CPython | 3.13.18（BeeWare Python-Apple-support 3.13-b20，SHA256 固定） | Phase 2/3 CI |
 | Xcode 工程 | XcodeGen 2.49.1 生成；Xcode 16.4；iOS 18.6 模拟器（x86_64）+ ARM64 设备编译 | 各 CI |
 | 网络 | 仅 loopback：backend `127.0.0.1:17777`；stdlib bootstrap 静态/代理 `127.0.0.1:17778`；ATS `NSAllowsLocalNetworking`；无 subprocess、无多 worker/reload | `ios_server.py` / `ios_boot.py` / Info.plist |
-| 首屏优先 | 先启动 stdlib bootstrap 提供真实 SPA；backend 继续后台 import；`/api` 请求等待并代理；AppDelegate 等 `/boot` 即显示画面 | run `51712700464`：首屏 5.84s，backend 37s ready |
+| 首屏优先 | 先启动 stdlib bootstrap 提供真实 SPA；backend 继续后台 import；`/api` 请求等待并代理；AppDelegate 等 `/boot` 即显示画面 | run `51720034184`：首屏 7.83s，backend 14.56s ready |
+| 按需加载 | `rag`/`asr` 的 numpy 改为属性代理，仅真正使用时 import；iOS FTS 启动不加载 numpy | run `51720034184`：`numpy_loaded=false`；backend import 10.28s |
 | FastAPI 栈 | FastAPI 0.165.1、Starlette 1.11.2、Pydantic 2.14.4、pydantic-core 2.50.5、Uvicorn 0.54.0 | Phase 3 / server run |
 | 真实 backend | `from src.main import app`，73 routes；启动/健康/静态前端 | run `51579947506` 起 |
 | 真实前端 | `frontend/dist` 由 CI 构建并打进 App bundle；WKWebView 加载真实 `/`、`/login`、assets | server run + `ZHISHI_POC_WEBVIEW_LOADED` |
@@ -43,16 +44,17 @@ PR：[#22](https://github.com/wangchuri/zhishi/pull/22)（Draft）
 
 ## 3. 性能/生命周期实测摘要（模拟器，非真机）
 
-- 首屏（2026-12-25 起 `ios_boot` + AppDelegate `/boot` 优先）：真实 SPA `didFinish` **5.84s**（run 51712700464）；
-  真 backend 仍约 37s ready；依赖 API 的数据需等待代理；真机未测；
+- 首屏（2026-12-25 起 `ios_boot` + AppDelegate `/boot` 优先）：真实 SPA `didFinish` **5.84–7.83s**
+  （run 51712700464 / 51720034184）；按需加载 numpy 后 backend **14.56s** ready（更早约 37s）；
+  依赖 API 的数据仍需等待代理；真机未测；
 - 旧路径（等 backend ready 再加载）：Release+预热首屏约 19.6–62.3s（极端 128s），backend import 14.6–32.1s；
   显著波动，**无稳定 SLA**；
 - WKWebView 启动 gap：无预热约 41s；预热后 Debug 约 7.8s、Release 约 0.75–1.17s（波动）；页面 DCL 约 1–6s；
 - 生命周期：真实 background/foreground（经 Settings）、CoreSimulator 内存警告、WebContent 终止后恢复均通过；
   WebContent 恢复约 1.9–99s，波动大；Python 始终只初始化 1 次；
-- 内存：初始 ru_maxrss ≈214MB；加载/解析 DOCX 后 ≈276MB；
-  `ps` 约 App 263MB + WebContent 216MB + Networking 48MB + GPU 56MB ≈ **583MB**
-  （常规约 530–550MB，单次采样，不是 Instruments 峰值）；
+- 内存：初始 ru_maxrss ≈213–218MB；加载/解析 DOCX 后 ≈271–276MB；
+  `ps` 约 App 254–263MB + WebContent 203–216MB + Networking 39–48MB + GPU 46–56MB ≈ **541–583MB**
+  （单次采样，不是 Instruments 峰值）；
 - pyc 预编译：`backend_import` 未稳定改善，需固定镜像/缓存做 A/B；150s 健康检查只是容错。
 
 ## 4. 回归与 CI
@@ -79,7 +81,8 @@ PR：[#22](https://github.com/wangchuri/zhishi/pull/22)（Draft）
 | 带图 PDF（pypdf） | `51618658072` |
 | Phase 7 计时/预编译/生命周期 | `51592292005`、`51596361740`、`51600314147`、`51603295323`、`51606456561`、`51609048004`、`51612561196` |
 | lxml + python-docx + 全量回归 | `51636023728` |
-| 首屏优先 bootstrap + 全量回归 | **`51712700464`** |
+| 首屏优先 bootstrap + 全量回归 | `51712700464` |
+| **lazy numpy + 首屏优先 + 全量回归** | **`51720034184`** |
 
 ## 5. 未验证 / 未完成（不能宣称）
 
@@ -110,8 +113,8 @@ PR：[#22](https://github.com/wangchuri/zhishi/pull/22)（Draft）
 
 - 新增 `ios_boot.py`：stdlib 静态服务器 + `/boot` + 合成 `/health` + `/api` 代理（等待 backend、Host 改写以保持同源）；
 - AppDelegate 等 `/boot` 即加载真实前端；真 backend 在后台继续启动并单独记录 health；
-- 实测首屏 **5.84s**（run 51712700464），全业务/上传/生命周期回归通过；
-- 这是“先画面”；数据仍要等 backend。按需拆分 backend import/路由尚未做。
+- 实测首屏 **5.84–7.83s**，backend 就绪 **14.56s**（run 51720034184，lazy numpy）；
+- 这是“先画面”；数据仍要等 backend。更细的 backend import/路由按需拆分尚未做。
 
 ## 7. 文档索引
 

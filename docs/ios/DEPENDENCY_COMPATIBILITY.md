@@ -101,7 +101,7 @@
 | greenlet | sqlalchemy | B | PySwift 3.5.1 iOS wheel 已随 Phase 5 导入验证；模拟器/真机切片固定 |
 | MarkupSafe | jinja2 | B | PyPI cp313 iOS 3.0.4 wheel；Phase 5 导入验证 |
 | lxml | python-docx | A | **已打包 lxml 6.1.3**（Flet 索引 cp313 iOS：x86_64 sim + arm64 device，SHA256 固定）；导入失败时 DOCX 退回 stdlib fallback |
-| numpy | chromadb/fastembed/OnnxVectorStore | B | Phase 5 用 PySwift **2.4.6** cp313 iOS wheel 跑通真实 backend 导入（模拟器）；桌面 2.3.5 |
+| numpy | chromadb/fastembed/OnnxVectorStore/ASR | B | Phase 5 用 PySwift **2.4.6** cp313 iOS wheel 跑通真实 backend 导入（模拟器）；桌面 2.3.5；2026-12-25 起 `rag`/`asr` 懒加载，iOS FTS-only 启动不加载（`numpy_loaded=false`） |
 | onnxruntime | chromadb/fastembed | C/D | PyPI/PySwift 均无 iOS Python Wheel；iOS 原生 ONNX Runtime 可行 |
 | tokenizers | fastembed | C | Rust；无 iOS Wheel |
 | chromadb-rust-bindings | chromadb | C | Rust；无 iOS Wheel |

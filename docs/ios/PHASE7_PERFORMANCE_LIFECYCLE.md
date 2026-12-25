@@ -366,6 +366,41 @@ ZHISHI_POC_HEALTH_READY        elapsed_ms=37047  ← 真 backend 后台就绪
 - 该架构提升的是首屏时间，不减少 backend 最终 ready 时间；如要缩短 API 就绪时间，仍需
   “按需拆分 backend import/路由”的后续工作（本轮尚未做）。
 
+## 3.8 第九轮：按需加载 numpy（run 51720034184）
+
+之前 `rag.py` 与 `asr.py` 在模块 import 时 `import numpy`；iOS 的 FTS-only 路径和英语听力
+路由在启动时就会把它们带进来，导致 native numpy 被无谓加载（启动/内存成本）。
+
+- 两个模块改为 `_LazyNumpy` 属性代理：只有真正访问 `np.xxx` 才 `import numpy`；
+  ChromaStore / OnnxVectorStore / ASR 音频处理仍走相同 API；
+- `/health.optional.numpy_loaded`（仅 CI 诊断）验证 **false**，CI 增加断言；
+- 后端全量测试仍 **1318 passed, 1 skipped**（188.21s）；
+- 首屏/生命周期 smoke 全部通过。
+
+### 实测（run 51720034184）
+
+```json
+{"status":"ok","platform":"ios","routes":73,
+ "frontend_port":17778,"bootstrap":true,
+ "boot_ms":{"env":3.8,"backend_import":10280.7,"to_first_health":12776.9},
+ "memory":{"maxrss":218345472,"unit":"bytes"},
+ "optional":{"lxml":"6.1.3","docx":"1.2.0","numpy_loaded":false}}
+```
+
+```text
+ZHISHI_POC_BOOT_READY     elapsed_ms=3675
+ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=7827   ← 真实 SPA 首屏 7.83s
+ZHISHI_POC_HEALTH_READY   elapsed_ms=14562  ← backend 14.56s ready
+```
+
+- `backend_import` **10.28s**（上一轮 19.46s；更早 25–32s），`to_first_health` 12.78s；
+- backend 就绪从约 37s 降到 **14.56s**；首屏 7.83s（比上一轮 5.84s 慢，仍是环境波动）；
+- 首屏仍比 backend ready 早约 7s；依赖 API 的数据由 bootstrap 代理等待；
+- 内存：初始 ru_maxrss 218.3MB；DOCX 后 270.6MB；ps App ≈254MB、WebContent ≈203MB、
+  Networking ≈39MB、GPU ≈46MB，总计约 **541MB**；
+- 注意：这只是“去掉了启动时不需要的 numpy”；**backend 其余 import（tina/kb 等）仍较重**，
+  继续按需拆分路由/重依赖仍可再降；目前是单次观测，不是稳定 A/B。
+
 ## 4. 仍未验证 / 下一步
 
 - ❌ 内存：Python 进程 RSS、峰值、WebView 内容进程内存、PDF 解析/模型推理峰值；
