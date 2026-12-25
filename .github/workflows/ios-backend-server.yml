@@ -425,6 +425,7 @@ jobs:
           opt=d.get('optional',{})
           assert isinstance(opt.get('lxml'), str) and not opt['lxml'].startswith('unavailable'), opt
           assert isinstance(opt.get('docx'), str) and not opt['docx'].startswith('unavailable'), opt
+          assert opt.get('numpy_loaded') is False, opt
           print('optional deps on iOS:', opt)
           PY
           echo "iOS lxml/python-docx import OK"
