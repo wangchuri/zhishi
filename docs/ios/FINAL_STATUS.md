@@ -66,8 +66,9 @@ PR：[#22](https://github.com/wangchuri/zhishi/pull/22)（Draft）
 - 已知抖动/未定位：
   - 一次后端全量重跑在 `test_gateway_client` 前 5 例失败；单文件 39 passed、再次全量通过；未定位；
   - 一次 background 测试未在 15s 内观测到事件；放宽等待并在中途重拉起 Settings 后通过；存在环境时序抖动；
-- **未运行** Android Gradle/APK、desktop 打包；当前兼容性证据是后端全量单测 + `is_ios()` 条件分支保持，
-  不是实际 Android/desktop 构建验收。
+- **Android Chaquopy probe APK 构建已通过**（2026-12-25，run `51777334517`，136MB），说明共享 backend
+  lazy 改造可打入 APK；但**未安装/运行、未测 Android 启动耗时**；desktop 打包仍未运行。
+- 主机 fresh import 3 次：1.915s / 1.570s / 1.522s（routes=61；kb/numpy/core.llm 不加载）。
 
 主要成功 CI：
 
@@ -85,7 +86,8 @@ PR：[#22](https://github.com/wangchuri/zhishi/pull/22)（Draft）
 | 首屏优先 bootstrap + 全量回归 | `51712700464` |
 | lazy numpy + 首屏优先 + 全量回归 | `51720034184` |
 | lazy KB/parse + 全量回归 | `51725719355` |
-| **lazy LLM/agent 路由 + 全量回归** | **`51773747664`** |
+| lazy LLM/agent 路由 + 全量回归 | **`51773747664`** |
+| Android Chaquopy probe APK 构建（共享 backend） | `51777334517`（成功，136MB；未运行） |
 
 ## 5. 未验证 / 未完成（不能宣称）
 

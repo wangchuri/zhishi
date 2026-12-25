@@ -51,6 +51,17 @@ iOS DOCX stdlib fallback（含 markdown 表格）；iOS PDF 图片 pypdf fallbac
 - `#51609048004`：真实 background/foreground；
 - `#51592292005`：启动计时 / pyc 预编译 / WebContent 恢复。
 
+## 3.1 2026-12-25 追加测试（共享 backend lazy 改造后）
+
+- 主机 3 次 fresh-process `import src.main`（Windows host）：**1.915s / 1.570s / 1.522s**；
+  routes=61（初始）；`src.services.kb`/`numpy`/`core.llm` 均不在启动 import；
+- 后端全量：**1318 passed, 1 skipped**（196.20s，25 warnings）；
+- **Android Chaquopy probe APK 构建成功**：run
+  [51777334517](https://github.com/wangchuri/zhishi/actions/runs/51777334517)，artifact
+  `chaquopy-probe-apk` 约 136MB；说明 lazy KB/parse/LLM 等共享 backend 改动可打入 Android APK。
+  - 但该 workflow 只构建 APK，**没有安装/运行 Android App，也没有测 Android 启动耗时**；
+  - 因此只能证明 Android 构建未被破坏，不能证明 Android 体验已改善。
+
 ## 4. 未完成 / 不能宣称
 
 - ❌ 未运行 Android Gradle/APK 构建；未运行 desktop 打包构建。当前结论是
