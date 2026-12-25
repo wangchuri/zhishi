@@ -13,7 +13,7 @@
 | Phase 4 Python 依赖打包 | **部分**：自建 pydantic-core + 7 个原生 wheel/slice（SQLAlchemy/greenlet/numpy/cryptography/cffi/MarkupSafe/lxml）+ python-docx/PyYAML/纯 Python 依赖；ONNX/ASR/模型类原生依赖未打包 |
 | Phase 5 接入现有项目 / Capacitor | **真实 backend + 前端 + 业务/上传已通过模拟器**（run `51636023728`：真实 `src.main:app` 73 routes、真实前端、auth/Cookie/CSRF、English 复习/FSRS、KB FTS5 降级、TXT/PDF/DOCX/带图 PDF 上传；lxml 6.1.3 + python-docx 1.2.0 已打包，PDF 图片走 pypdf）；**Capacitor iOS 正式工程/真机未做** |
 | Phase 6 文件系统适配 | **部分**：`is_ios()` + `ZHISHI_IOS_DATA` + `web/` 路径已接入并通过 iOS 实测；模型/缓存目录（fastembed/ASR）仍未验证或未接入 |
-| Phase 7 生命周期与性能 | **部分**：模拟器 background/foreground、内存警告、WebContent 恢复已实测（run `51612561196`）；预热首屏 19.6–62.3s、恢复 1.9–99s 波动大；DOCX 后内存约 583MB；真机内存压力/Instruments/固定 A/B/内存优化未做 |
+| Phase 7 生命周期与性能 | **部分**：stdlib bootstrap 先显示真实 SPA（run `51712700464`：首屏 5.84s，backend 后台 37s ready）；预热/background/foreground/内存警告/WebContent 恢复已实测；真机（XR 待测）/Instruments/稳定 A/B/内存优化/按需拆分 backend 未做 |
 | Phase 8 自动化构建 | macOS CI 覆盖 Phase 2/3/5/7（模拟器运行 + ARM64 编译检查 + 上传/生命周期回归）；**签名/IPA/App Store 未做** |
 
 ## 文档
@@ -25,6 +25,7 @@
 - [Phase 5 真实 backend/前端验收](./PHASE5_SERVER_ACCEPTANCE.md)（真实 `src.main:app`、73 routes、真实前端、auth/Cookie/CSRF）
 - [Phase 5 真实业务接口验收](./PHASE5_BUSINESS_ACCEPTANCE.md)（English 复习/FSRS、KB FTS5、PDF 文本降级与降级说明）
 - [Phase 7 启动性能与生命周期（第一轮）](./PHASE7_PERFORMANCE_LIFECYCLE.md)（计时、pyc 预编译、生命周期 handler）
+- [iPhone XR 真机部署](./XR_DEVICE.md)（需 Mac/Xcode/签名；真机结果尚未验证）
 - [最终验收状态](./FINAL_STATUS.md)（已交付/已验证/未完成/已知抖动总览）
 - [回归验证记录](./REGRESSION.md)（后端全量 1318 passed / 1 skipped；iOS 专项 9 passed；Android/desktop 分支保持说明）
 - [iOS Wheel 构建实验](../../ios/wheels/README.md)

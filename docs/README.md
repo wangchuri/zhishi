@@ -147,4 +147,5 @@ docs/
 - [ios/PHASE7_PERFORMANCE_LIFECYCLE.md](./ios/PHASE7_PERFORMANCE_LIFECYCLE.md)：Phase 7 启动计时/预编译/生命周期第一轮记录。
 - [ios/REGRESSION.md](./ios/REGRESSION.md)：后端全量测试 1318 passed / 1 skipped 与 Android/desktop 回归边界。
 - [ios/FINAL_STATUS.md](./ios/FINAL_STATUS.md)：iOS 运行时最终验收状态、未完成项与已知抖动。
+- [ios/XR_DEVICE.md](./ios/XR_DEVICE.md)：iPhone XR 真机部署步骤（需 Mac/Xcode/签名）。
 - [ios/runtime-poc/README.md](../ios/runtime-poc/README.md)：Phase 2 PoC 与 CI 说明。

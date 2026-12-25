@@ -323,6 +323,49 @@ TIMING             {"dcl_ms":1268,"load_ms":1292,"resources":3,"transfer_bytes":
 - `backend_import` 14.6s 也为最好；说明模拟器/runner 负载影响巨大，尚无稳定 SLA；
 - `ps` 内存：App ≈233MB、WebContent ≈206MB、Networking ≈43MB、GPU ≈52MB；总计约 **534MB**。
 
+## 3.7 第八轮：首屏优先 — stdlib bootstrap + API 代理（run 51712700464）
+
+针对“backend import 20–60s、首屏太慢”，新增 `fastapi_app/ios_boot.py`（纯 stdlib）：
+
+- 在 `ios_server.py` 里**先**启动 bootstrap（默认 `127.0.0.1:17778`），**再** `from src.main import app`；
+- bootstrap 立即提供 `fastapi_app/web` 的真实前端静态文件（`/`、`/login`、assets、SPA fallback）；
+- 合成 `GET /health` → 200（`status: ok, platform: ios-boot`），让前端健康探测通过；
+- `/api/*` 通过 HTTP 代理到 backend `127.0.0.1:17777`；backend 尚未 ready 时请求会等待（默认 180s），
+  已 ready 后转发并把 `Host` 改写成 `127.0.0.1:17778`，Cookie/Origin/CSRF 仍视为同源；
+- `AppDelegate` 改为等 bootstrap 的 `/boot`（通常 <1s）即加载 `http://127.0.0.1:17778/`；
+  真 backend 的 `/health` 单独在后台等待/记录（`ZHISHI_POC_HEALTH_READY`），不再阻塞首屏；
+- 本机（Windows host）实测 bootstrap 静态、`/boot`、合成 `/health`、代理 setup/Cookie、
+  代理跨站 Origin 403 均符合预期；真机/模拟器由 CI 端到端验证。
+
+### 实测（run 51712700464）
+
+```text
+ZHISHI_POC_BOOT_READY          elapsed_ms=3524
+ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=3693
+ZHISHI_POC_WEBVIEW_DID_START    elapsed_ms=4854
+ZHISHI_POC_WEBVIEW_LOADED      elapsed_ms=5838   ← 真实 SPA 首屏
+ZHISHI_POC_WEBVIEW_TIMING      {"dcl_ms":1607,"load_ms":1613,"resources":3,"transfer_bytes":4474617}
+ZHISHI_POC_HEALTH_READY        elapsed_ms=37047  ← 真 backend 后台就绪
+```
+
+- 首屏 **5.84s** 显示真实前端（上一轮 19.6–62.3s；70s+ 的是更早无预热轮）；
+- 后端仍在后台继续 19.5s import / 37s 才 ready；期间前端依赖 API 的请求由 bootstrap 等待/代理；
+- 全生命周期/上传/English/KB smoke 在本轮仍全部通过；background/foreground、内存警告、
+  WebContent 恢复均通过；
+- `/health`（backend）：`backend_import=19458.1ms`、`to_first_health=22987.4ms`、
+  `memory.maxrss=212.8MB`（DOCX 后 271.5MB，诊断 import 造成；正常启动不加载 lxml/docx）。
+
+### 边界/注意
+
+- 这是“**先画面**”：真实 SPA 壳先显示；依赖 backend 的数据要等 `/api` 代理返回（不是数据就绪也提前）；
+- bootstrap 代理是普通 HTTP（含 close-delimited 流式转发）；**SSE 长连接未在本轮验证**；
+- 仅代理 `/api/*`；其它未知路径按静态 SPA fallback；`/uploads` 等非 `/api` 路径如需代理要单独确认；
+- WebContent 重载后的第二次 `performance.timing` 出现过负值（浏览器 navigation timing 异常），
+  不作为性能数据；首屏 timing 使用首次真实加载的值；
+- 真机（iPhone XR）未运行；真机首屏/内存需按 [XR_DEVICE.md](./XR_DEVICE.md) 实测；
+- 该架构提升的是首屏时间，不减少 backend 最终 ready 时间；如要缩短 API 就绪时间，仍需
+  “按需拆分 backend import/路由”的后续工作（本轮尚未做）。
+
 ## 4. 仍未验证 / 下一步
 
 - ❌ 内存：Python 进程 RSS、峰值、WebView 内容进程内存、PDF 解析/模型推理峰值；

@@ -120,3 +120,15 @@ xcodebuild -project PythonRuntimePoC.xcodeproj -scheme PythonRuntimePoC \
 - 未实现 FastAPI/Pydantic/SQLite FTS5/ONNX/PDF/ASR；这些依赖的 iOS 兼容性见报告。
 - 未实现文件上传、Cookie/SSE、插件、同步、登录和真实前端页面。
 - `AppDelegate` 仅在启动时启动一次 Python；重复启动由 `PythonRuntime` 保证一次。
+
+## 首屏优先 / iPhone XR（2026-12-25）
+
+- `fastapi_app/ios_boot.py`：纯 stdlib bootstrap。backend import 前先监听 `127.0.0.1:17778`，
+  立即提供真实前端 `fastapi_app/web`（`/boot`、`/`、assets），合成 `/health`；
+  `/api/*` 等待并代理到 `127.0.0.1:17777`（Host 改写为 17778 保持同源 Cookie/CSRF）。
+- `AppDelegate` 等 `/boot` 即加载 17778 的真实 SPA，另在后台等 backend `/health` 并记录；
+  首轮 CI 实测真实首屏约 **5.84s**（backend 约 37s ready）。
+- 真机部署见 [iPhone XR 部署](../../docs/ios/XR_DEVICE.md) 与
+  `scripts/build_device.sh`；**需要 Mac/Xcode/你的签名，尚未在真机验证**。
+- 注意：先显示的是真实 SPA 壳；依赖 API 的数据会等待 proxy；SSE 长连接未验证；
+  backend 最终 ready 时间未因本改动缩短（按需拆分路由是后续工作）。
