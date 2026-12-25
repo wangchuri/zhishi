@@ -401,6 +401,45 @@ ZHISHI_POC_HEALTH_READY   elapsed_ms=14562  ← backend 14.56s ready
 - 注意：这只是“去掉了启动时不需要的 numpy”；**backend 其余 import（tina/kb 等）仍较重**，
   继续按需拆分路由/重依赖仍可再降；目前是单次观测，不是稳定 A/B。
 
+## 3.9 第十轮：按需加载 KB/parse 路由（run 51725719355）
+
+`src.main` 之前 eager import `api.kb`（连带 `services.kb`/`rag`/`export` 等）与 `api.parse`，并在启动时同步跑 KB 初始化。
+本轮（共享 backend 改动，Android/desktop 同源受益）：
+
+- `kb` / `parse` 路由改为 **lazy include**：首次请求 `/api/v1/kb/*` 或 `/api/v1/parse/*` 时，
+  由 HTTP 中间件 import 并 `include_router`；`/openapi.json`、`/docs` 会触发全部加载；
+- FastAPI 0.165 的 `_IncludedRouter` 会追加在 SPA catch-all 之后，因此加载后将其移到
+  `/{full_path:path}` 之前，保持 SPA fallback 正常（本机 + CI 已验证）；
+- KB 初始化（默认分区、合并、中断解析恢复）从 `_on_startup` 移到 `_ensure_kb_ready()`：
+  启动后延迟 2s 在后台线程跑；首个 KB/parse 请求会同步等它完成；避免阻塞 `/health`、auth、前端；
+- `main` 顶层移除 `services.kb`、`kb_router`、`parse_router` eager import。
+- 本机（Windows host，非 iOS）`import src.main`：**约 5.3s → 1.85s**；`services.kb`/`api.kb` 不再进入启动 import。
+- 后端全量测试：**1318 passed, 1 skipped**（227.91s）。
+
+### iOS 实测（单次，波动大，不能宣称稳定改善）
+
+```json
+{"status":"ok","platform":"ios","routes":71,
+ "frontend_port":17778,"bootstrap":true,
+ "boot_ms":{"env":3.7,"backend_import":18837.3,"to_first_health":26604.4},
+ "memory":{"maxrss":204341248,"unit":"bytes"},
+ "optional":{"lxml":"6.1.3","docx":"1.2.0","numpy_loaded":false}}
+```
+
+```text
+ZHISHI_POC_BOOT_READY     elapsed_ms=5217
+ZHISHI_POC_WEBVIEW_LOADED elapsed_ms=9615   ← 首屏 9.62s
+ZHISHI_POC_HEALTH_READY   elapsed_ms=46247  ← backend ready（首次 health 26.6s）
+```
+
+- routes 初始 71（KB/parse 作为 `_IncludedRouter` 尚未装载），首 KB 请求后 72；
+- 内存初始 204.3MB（上一轮 lazy numpy 218.3MB；KB lazy 前 187.5MB）；DOCX 后 269.2MB；
+- **iOS 本轮 backend import 18.84s / health ready 46.25s，反而比上轮 10.28s / 14.56s 慢**：
+  - 连续两轮（immediate 18.51s、delayed 18.84s）都高于上一轮，但 host 明显下降；
+  - 说明 iOS 单次结果受 runner/模拟器负载影响极大，且后台 KB 线程与主路径仍有 CPU 竞争；
+  - **不能据此宣称 iOS 启动已改善**；需要固定镜像/多轮 A/B，并考虑进一步推迟/取消后台 KB 预热或拆 tina/plugins/agents。
+- 全业务/上传/生命周期 smoke 仍通过；SPA fallback 正常。
+
 ## 4. 仍未验证 / 下一步
 
 - ❌ 内存：Python 进程 RSS、峰值、WebView 内容进程内存、PDF 解析/模型推理峰值；

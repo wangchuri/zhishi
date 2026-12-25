@@ -15,7 +15,7 @@ python -m pytest backend/tests -q --maxfail=5
 结果：
 
 ```text
-1318 passed, 1 skipped, 25 warnings in 188.21s (0:03:08)
+1318 passed, 1 skipped, 25 warnings in 227.91s (0:03:47)
 ```
 
 - 本轮只新增/修改 iOS 条件分支与测试，没有移除 Android/desktop 分支：

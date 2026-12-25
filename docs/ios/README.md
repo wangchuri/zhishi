@@ -13,7 +13,7 @@
 | Phase 4 Python 依赖打包 | **部分**：自建 pydantic-core + 7 个原生 wheel/slice（SQLAlchemy/greenlet/numpy/cryptography/cffi/MarkupSafe/lxml）+ python-docx/PyYAML/纯 Python 依赖；ONNX/ASR/模型类原生依赖未打包 |
 | Phase 5 接入现有项目 / Capacitor | **真实 backend + 前端 + 业务/上传已通过模拟器**（run `51636023728`：真实 `src.main:app` 73 routes、真实前端、auth/Cookie/CSRF、English 复习/FSRS、KB FTS5 降级、TXT/PDF/DOCX/带图 PDF 上传；lxml 6.1.3 + python-docx 1.2.0 已打包，PDF 图片走 pypdf）；**Capacitor iOS 正式工程/真机未做** |
 | Phase 6 文件系统适配 | **部分**：`is_ios()` + `ZHISHI_IOS_DATA` + `web/` 路径已接入并通过 iOS 实测；模型/缓存目录（fastembed/ASR）仍未验证或未接入 |
-| Phase 7 生命周期与性能 | **部分**：bootstrap 先显示真实 SPA（首屏 5.8–7.8s）；按需加载 numpy 后 backend import 10.3s / ready 14.6s（run `51720034184`）；生命周期/内存警告/WebContent 恢复实测；真机（XR 待测）/Instruments/稳定 A/B/更细路由拆分/内存优化未做 |
+| Phase 7 生命周期与性能 | **部分**：bootstrap 先显示真实 SPA（首屏约 5.8–9.6s）；lazy numpy + lazy KB/parse 已做（host import 5.3→1.85s）；iOS backend/内存波动仍大（run `51725719355`）；真机（XR 待测）/Instruments/稳定 A/B/更细拆分未做 |
 | Phase 8 自动化构建 | macOS CI 覆盖 Phase 2/3/5/7（模拟器运行 + ARM64 编译检查 + 上传/生命周期回归）；**签名/IPA/App Store 未做** |
 
 ## 文档
