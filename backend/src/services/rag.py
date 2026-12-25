@@ -20,8 +20,27 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-import numpy as np
 from tina import Tools
+
+
+class _LazyNumpy:
+    """Import numpy only when a vector store actually touches it.
+
+    iOS currently uses FtsVectorStore (no numpy); desktop/Android Chroma/ONNX paths
+    still use the same attribute API. Keeps startup off the native numpy import.
+    """
+
+    _module = None
+
+    def __getattr__(self, name):
+        if self._module is None:
+            import numpy as _numpy
+
+            self._module = _numpy
+        return getattr(self._module, name)
+
+
+np = _LazyNumpy()
 
 from ..core.config import config
 from ..core.paths import is_android, is_ios, is_mobile

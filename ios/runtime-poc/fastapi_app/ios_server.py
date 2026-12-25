@@ -45,6 +45,7 @@ def _optional_deps() -> dict:
             out[name] = getattr(mod, "__version__", "ok")
         except Exception as exc:  # noqa: BLE001
             out[name] = f"unavailable: {type(exc).__name__}: {exc}"
+    out["numpy_loaded"] = "numpy" in sys.modules
     return out
 
 
