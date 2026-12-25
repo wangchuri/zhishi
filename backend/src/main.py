@@ -586,9 +586,12 @@ def _on_startup() -> None:
     except Exception:  # noqa: BLE001 - 迁移失败不阻塞启动
         logger.exception("旧英语数据迁移失败（不影响启动）")
 
-    # KB/parse 的 import 与初始化较重：放到后台线程，先让 /health、auth 与前端可用；
-    # 首个 KB/parse 请求会在 lazy 路由中间件里等待 _ensure_kb_ready 完成再装载路由。
-    threading.Thread(target=_ensure_kb_ready, name="zhishi-kb-init", daemon=True).start()
+    # KB/parse 的 import 与初始化较重：延迟 2s 到后台线程，先让 /health、auth 与前端可用；
+    # 首个 KB/parse 请求会在 lazy 路由中间件里立即等待/触发 _ensure_kb_ready。
+    _kb_timer = threading.Timer(2.0, _ensure_kb_ready)
+    _kb_timer.daemon = True
+    _kb_timer.name = "zhishi-kb-init"
+    _kb_timer.start()
     # 插件（MCP server）在后台连，避免第一次对话卡在握手/超时上
     from .plugins.registry import plugin_registry
 
