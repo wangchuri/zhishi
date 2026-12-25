@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 import os
 import re
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
@@ -26,7 +28,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api.kb import router as kb_router
 from .api.questions import router as questions_router
 from .api.exam_papers import router as exam_papers_router
 from .api.materials import router as materials_router
@@ -38,7 +39,6 @@ from .api.companion import router as companion_router
 from .api.analytics import router as analytics_router
 from .api.tracking import router as tracking_router
 from .api.learning import router as learning_router
-from .api.parse import router as parse_router
 from .api.tasks import router as tasks_router
 from .api.onboarding import router as onboarding_router
 from .api.system import router as system_router
@@ -54,7 +54,6 @@ from .core.database import SessionLocal, init_db, migrate_legacy_data, restore_a
 from .core.errors import AppError
 from .core.paths import frontend_dist_dir, is_frozen, runtime_dir
 from .services import auth as auth_service
-from .services.kb import ensure_default_collections, resume_interrupted_parses
 
 logger = logging.getLogger(__name__)
 
@@ -389,7 +388,6 @@ async def _c6_failure_headers(request: Request, call_next):
 
 
 app.include_router(auth_router)
-app.include_router(kb_router)
 app.include_router(questions_router)
 app.include_router(exam_papers_router)
 app.include_router(materials_router)
@@ -401,7 +399,6 @@ app.include_router(companion_router)
 app.include_router(analytics_router)
 app.include_router(tracking_router)
 app.include_router(learning_router)
-app.include_router(parse_router)
 app.include_router(tasks_router)
 app.include_router(onboarding_router)
 app.include_router(system_router)
@@ -411,6 +408,57 @@ app.include_router(jobs_router)
 app.include_router(sync_router)
 app.include_router(storage_router)
 app.include_router(points_router)
+
+_LAZY_ROUTERS = {
+    "/api/v1/kb": ".api.kb",
+    "/api/v1/parse": ".api.parse",
+}
+_LAZY_ROUTERS_LOADED: set[str] = set()
+_LAZY_ROUTER_LOCK = threading.Lock()
+
+
+def _load_lazy_router(module_rel: str) -> None:
+    """Import + include a heavy router on first use, keeping it before the SPA catch-all."""
+    if module_rel in _LAZY_ROUTERS_LOADED:
+        return
+    with _LAZY_ROUTER_LOCK:
+        if module_rel in _LAZY_ROUTERS_LOADED:
+            return
+        _ensure_kb_ready()
+        module = importlib.import_module(module_rel, __package__)
+        app.include_router(module.router)
+        # FastAPI 0.165 appends a lazy `_IncludedRouter` wrapper at the end; move everything
+        # after the SPA `/{full_path:path}` catch-all before it so the new routes can match.
+        routes = app.router.routes
+        catch_idx = next(
+            (i for i, r in enumerate(routes) if getattr(r, "path", None) == "/{full_path:path}"),
+            None,
+        )
+        if catch_idx is not None and catch_idx < len(routes) - 1:
+            before = routes[:catch_idx]
+            catch = [routes[catch_idx]]
+            after = routes[catch_idx + 1 :]
+            app.router.routes[:] = before + after + catch
+        _LAZY_ROUTERS_LOADED.add(module_rel)
+
+
+def _load_lazy_routers_for_path(path: str) -> None:
+    if path in ("/openapi.json", "/docs", "/redoc"):
+        for module_rel in _LAZY_ROUTERS.values():
+            _load_lazy_router(module_rel)
+        return
+    for prefix, module_rel in _LAZY_ROUTERS.items():
+        if path == prefix or path.startswith(prefix + "/"):
+            _load_lazy_router(module_rel)
+            return
+
+
+@app.middleware("http")
+async def _lazy_router_middleware(request: Request, call_next):
+    # 按需加载重路由；在鉴权/SPA catch-all 之前完成 include，再继续正常路由。
+    _load_lazy_routers_for_path(request.url.path)
+    return await call_next(request)
+
 
 _START_TIME = time.time()
 
@@ -422,6 +470,54 @@ def health() -> dict:
         "uptime_seconds": int(time.time() - _START_TIME),
         "max_concurrency": config.max_concurrency,
     }
+
+
+_KB_INIT_LOCK = threading.Lock()
+_KB_INIT_DONE = threading.Event()
+_KB_INIT_STARTED = False
+
+
+def _init_kb_state() -> None:
+    """Heavy KB init: default collections + interrupted-parse resume (was inline startup)."""
+    from .services.kb import ensure_default_collections, resume_interrupted_parses
+
+    db = SessionLocal()
+    try:
+        ensure_default_collections(db)
+        # 一次性收口：老版本用随机 UUID 建的默认分区 → 统一到 default-study，
+        # 并清掉「生活区」（产品上不做）。幂等：没有多余分区时什么都不做。
+        try:
+            from .services.kb import merge_collections_into_study
+
+            merge_collections_into_study(db)
+        except Exception:
+            logger.warning("分区合并失败，跳过", exc_info=True)
+            # 合并中途失败会把 session 留成 pending-rollback 状态，
+            # 不 rollback 的话后面任何查询都会抛 PendingRollbackError，整个启动就挂了。
+            db.rollback()
+        requeued, failed = resume_interrupted_parses(db)
+        if requeued or failed:
+            logger.warning(
+                "中断的解析已处理：重新入队 %s 个、原文件缺失判失败 %s 个", requeued, failed
+            )
+    finally:
+        db.close()
+
+
+def _ensure_kb_ready() -> None:
+    """Run KB init once (background at startup, or synchronously on first KB/parse request)."""
+    global _KB_INIT_STARTED
+    if not _KB_INIT_STARTED:
+        with _KB_INIT_LOCK:
+            if not _KB_INIT_STARTED:
+                _KB_INIT_STARTED = True
+                try:
+                    _init_kb_state()
+                except Exception:  # noqa: BLE001 - 启动不因 KB 初始化失败而整体挂掉
+                    logger.exception("知识库初始化失败（不影响其它路由启动）")
+                finally:
+                    _KB_INIT_DONE.set()
+    _KB_INIT_DONE.wait(timeout=180)
 
 
 def _on_startup() -> None:
@@ -490,27 +586,9 @@ def _on_startup() -> None:
     except Exception:  # noqa: BLE001 - 迁移失败不阻塞启动
         logger.exception("旧英语数据迁移失败（不影响启动）")
 
-    db = SessionLocal()
-    try:
-        ensure_default_collections(db)
-        # 一次性收口：老版本用随机 UUID 建的默认分区 → 统一到 default-study，
-        # 并清掉「生活区」（产品上不做）。幂等：没有多余分区时什么都不做。
-        try:
-            from .services.kb import merge_collections_into_study
-
-            merge_collections_into_study(db)
-        except Exception:
-            logger.warning("分区合并失败，跳过", exc_info=True)
-            # 合并中途失败会把 session 留成 pending-rollback 状态，
-            # 不 rollback 的话后面任何查询都会抛 PendingRollbackError，整个启动就挂了。
-            db.rollback()
-        requeued, failed = resume_interrupted_parses(db)
-        if requeued or failed:
-            logger.warning(
-                "中断的解析已处理：重新入队 %s 个、原文件缺失判失败 %s 个", requeued, failed
-            )
-    finally:
-        db.close()
+    # KB/parse 的 import 与初始化较重：放到后台线程，先让 /health、auth 与前端可用；
+    # 首个 KB/parse 请求会在 lazy 路由中间件里等待 _ensure_kb_ready 完成再装载路由。
+    threading.Thread(target=_ensure_kb_ready, name="zhishi-kb-init", daemon=True).start()
     # 插件（MCP server）在后台连，避免第一次对话卡在握手/超时上
     from .plugins.registry import plugin_registry
 
