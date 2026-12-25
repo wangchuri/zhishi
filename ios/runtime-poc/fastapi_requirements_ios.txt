@@ -1,0 +1,21 @@
+# Phase 3 FastAPI iOS PoC 的固定依赖集。
+# 说明：pydantic 2.14.4 与 pydantic-core 2.50.5 配对（与当前桌面/backend 一致）；
+# pydantic-core 使用本仓库自建的 iOS wheel（ios/wheels/prebuilt，由 cibuildwheel
+# 4.4.0 在 macOS CI 上构建），SHA256 在 scripts/prepare_fastapi_deps.sh 中固定。
+# 其余全部为纯 Python Wheel。
+fastapi==0.165.1
+starlette==1.11.2
+anyio==4.16.0
+idna==3.22
+pydantic==2.14.4
+pydantic-core==2.50.5
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+annotated-doc==0.0.7
+annotated-types==0.8.0
+opentelemetry-api==1.46.2
+uvicorn==0.54.0
+click==8.5.1
+h11==0.16.0
+python-multipart==0.0.37
+certifi==2026.11.20

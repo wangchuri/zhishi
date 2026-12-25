@@ -177,3 +177,20 @@ data/*.db.pre-multiuser.bak
 docs/ssh_key/
 *.pem
 
+
+# iOS Runtime PoC generated/downloaded artifacts
+.build/
+ios/runtime-poc/Python.xcframework/
+ios/runtime-poc/PythonRuntimePoC.xcodeproj/
+
+# Generated iOS FastAPI dependency slices
+ios/runtime-poc/fastapi_app_packages/ios-*/
+ios/runtime-poc/fastapi_app/__pycache__/
+ios/wheels/out/
+
+# Generated Phase 5 backend probe copies inside the PoC app
+ios/runtime-poc/fastapi_app/src/
+ios/runtime-poc/fastapi_app/prompts/
+ios/runtime-poc/fastapi_app/skills/
+ios/runtime-poc/fastapi_app/official_plugins/
+ios/runtime-poc/fastapi_app/web/

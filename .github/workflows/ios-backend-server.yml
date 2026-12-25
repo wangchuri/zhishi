@@ -1,0 +1,597 @@
+# Phase 5: mount real backend (src.main:app) + real frontend dist in WKWebView
+name: iOS Real Backend Server PoC
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios/runtime-poc/fastapi_app/ios_server.py"
+      - "ios/runtime-poc/fastapi_app/ios_boot.py"
+      - "ios/runtime-poc/fastapi_app/backend_probe.py"
+      - "ios/runtime-poc/fastapi_app/fastapi_server.py"
+      - "ios/runtime-poc/scripts/**"
+      - "ios/runtime-poc/project.yml"
+      - "ios/runtime-poc/PythonRuntimePoC/**"
+      - "ios/runtime-poc/BackendServerPoC/**"
+      - "ios/runtime-poc/fixtures/**"
+      - "ios/runtime-poc/backend_requirements_ios.txt"
+      - "ios/wheels/**"
+      - "backend/src/**"
+      - "backend/prompts/**"
+      - "backend/skills/**"
+      - "backend/official_plugins/**"
+      - "frontend/src/**"
+      - "frontend/package.json"
+      - "frontend/package-lock.json"
+      - "frontend/vite.config.*"
+      - "frontend/index.html"
+      - "frontend/public/**"
+      - ".github/workflows/ios-backend-server.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  backend-server-poc:
+    name: Real backend + frontend simulator smoke
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen (pinned)
+        run: |
+          curl -fL --retry 3 -o /tmp/xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q /tmp/xcodegen.zip -d /tmp
+          echo "/tmp/xcodegen/bin" >> "$GITHUB_PATH"
+          /tmp/xcodegen/bin/xcodegen --version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build real frontend production dist
+        run: |
+          cd frontend
+          npm ci --no-audit --no-fund
+          npm run build
+          test -f dist/index.html
+
+      - name: Prepare pinned Python.xcframework and Xcode project
+        run: bash ios/runtime-poc/scripts/prepare.sh
+
+      - name: Prepare fastapi/backend dependency slices
+        run: python3 ios/runtime-poc/scripts/prepare_backend_deps.py
+
+      - name: Copy frontend dist into backend resource root
+        run: |
+          rm -rf ios/runtime-poc/fastapi_app/web
+          cp -R frontend/dist ios/runtime-poc/fastapi_app/web
+          test -f ios/runtime-poc/fastapi_app/web/index.html
+
+      - name: Precompile Python app bytecode (3.13, unchecked-hash)
+        run: |
+          # Runtime is CPython 3.13; host setup-python is also 3.13.
+          # Precompile backend/frontend-server *.py to .pyc so iOS startup does not
+          # parse all sources from the read-only bundle. unchecked-hash avoids
+          # mtime invalidation when Xcode copies the bundle.
+          python3 -m compileall -q -f --invalidation-mode unchecked-hash ios/runtime-poc/fastapi_app
+          echo "pyc files: $(find ios/runtime-poc/fastapi_app -name '*.pyc' | wc -l | tr -d ' ')"
+
+      - name: Build BackendServerPoC simulator app (Release A/B)
+        run: |
+          set -o pipefail
+          cd ios/runtime-poc
+          xcodebuild \
+            -project PythonRuntimePoC.xcodeproj \
+            -scheme BackendServerPoC \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-backend-server \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS="$(uname -m)" \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee /tmp/ios-build-backend-server-sim.log
+
+      - name: Run real backend simulator smoke
+        run: |
+          set -euo pipefail
+          cd ios/runtime-poc
+          APP="build-backend-server/Build/Products/Release-iphonesimulator/BackendServerPoC.app"
+          test -d "$APP"
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devices in data.get("devices", {}).items():
+              for d in devices:
+                  name = d.get("name", "")
+                  if d.get("isAvailable") and "iPhone" in name:
+                      print(d["udid"]); raise SystemExit
+          raise SystemExit("no available iPhone simulator")
+          ')
+          echo "Simulator UDID=$UDID"
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          # ZHISHI_IOS_DIAG_DEPS is only for the CI optional-deps probe: it makes /health
+          # report lxml/python-docx versions (eager import) and is off in normal launches.
+          SIMCTL_CHILD_ZHISHI_IOS_DIAG_DEPS=1 xcrun simctl launch "$UDID" com.zhishi.backendserverpoc
+          sleep 3
+          rm -f /tmp/backend-health.json
+          for i in $(seq 1 150); do
+            if curl -fsS --max-time 2 http://127.0.0.1:17777/health > /tmp/backend-health.json 2>/dev/null; then
+              echo "health ready after ${i} attempts"; break
+            fi
+            sleep 2
+          done
+          if [ ! -s /tmp/backend-health.json ]; then
+            echo "ERROR: real backend did not become reachable" >&2
+            CONTAINER=$(xcrun simctl get_app_container "$UDID" com.zhishi.backendserverpoc data 2>/dev/null || true)
+            echo "--- container: $CONTAINER ---" >&2
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+              cat /tmp/backend-runtime.log >&2 || true
+            fi
+            exit 1
+          fi
+          echo "--- /health ---"; cat /tmp/backend-health.json; echo
+          python3 - <<'PY'
+          import json
+          h = json.load(open('/tmp/backend-health.json'))
+          assert h.get('status') == 'ok', h
+          assert h.get('platform') == 'ios', h
+          assert h.get('routes', 0) >= 55, h
+          print('health ok:', h)
+          PY
+
+          echo "--- real frontend HTML ---"
+          CODE=$(curl -sS --max-time 20 -o /tmp/backend-index.html -w '%{http_code}' http://127.0.0.1:17777/)
+          echo "HTTP $CODE"; test "$CODE" = "200"
+          grep -qi '<!doctype html' /tmp/backend-index.html
+          CODE=$(curl -sS --max-time 20 -o /tmp/backend-login.html -w '%{http_code}' http://127.0.0.1:17777/login)
+          echo "/login HTTP $CODE"; test "$CODE" = "200"
+          # 取 index 里第一个 /assets/*.js 验证静态资源托管
+          ASSET=$(grep -oE '/assets/[^"]+\.js' /tmp/backend-index.html | head -n 1 || true)
+          echo "asset=$ASSET"
+          test -n "$ASSET"
+          curl -fsS --max-time 20 "http://127.0.0.1:17777$ASSET" -o /tmp/backend-asset.js
+          test -s /tmp/backend-asset.js
+
+          echo "--- real API: auth/status (fresh) ---"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/api/v1/auth/status > /tmp/backend-auth-before.json
+          cat /tmp/backend-auth-before.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-auth-before.json'))
+          assert d.get('configured') is False and d.get('authenticated') is False, d
+          print('fresh auth status ok')
+          PY
+
+          echo "--- real API: protected endpoint without cookie (expect 401) ---"
+          CODE=$(curl -sS --max-time 20 -o /tmp/backend-protected.json -w '%{http_code}' http://127.0.0.1:17777/api/v1/system/mineru || true)
+          echo "HTTP $CODE"; cat /tmp/backend-protected.json; echo
+          test "$CODE" = "401"
+
+          echo "--- real API: setup + cookie + protected endpoint ---"
+          curl -sS --max-time 30 -c /tmp/backend-cookies.txt -D /tmp/backend-setup-headers.txt \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"ios-ci","password":"ios-ci-pass-2026"}' \
+            http://127.0.0.1:17777/api/v1/auth/setup | tee /tmp/backend-setup.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-setup.json'))
+          assert d.get('ok') is True, d
+          headers=open('/tmp/backend-setup-headers.txt', encoding='utf-8', errors='replace').read().lower()
+          assert 'set-cookie:' in headers, headers
+          assert 'httponly' in headers, headers
+          print('setup ok; session cookie set with HttpOnly')
+          PY
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt http://127.0.0.1:17777/api/v1/auth/status | tee /tmp/backend-auth-after.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-auth-after.json'))
+          assert d.get('configured') is True and d.get('authenticated') is True, d
+          print('cookie-authenticated status ok')
+          PY
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt http://127.0.0.1:17777/api/v1/system/mineru | tee /tmp/backend-mineru.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-mineru.json'))
+          assert isinstance(d, dict), d
+          print('cookie-authenticated real API ok')
+          PY
+
+          echo "--- real API: cross-origin write rejected ---"
+          CODE=$(curl -sS --max-time 20 -o /tmp/backend-csrf.json -w '%{http_code}' \
+            -b /tmp/backend-cookies.txt -H 'Origin: http://evil.example' -H 'Content-Type: application/json' \
+            -d '{}' http://127.0.0.1:17777/api/v1/auth/logout || true)
+          echo "cross-origin logout HTTP $CODE"; cat /tmp/backend-csrf.json; echo
+          test "$CODE" = "403"
+
+          echo "--- real business: English decks / add / next / grade ---"
+          DECK=$(curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            -H 'Content-Type: application/json' -d '{"title":"iOS CI Deck"}' \
+            http://127.0.0.1:17777/api/v1/plugins/english/decks \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["deck_id"])')
+          echo "deck=$DECK"
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt -H 'Content-Type: application/json' \
+            -d "{\"deck_id\":\"$DECK\",\"word\":\"ios\",\"meaning\":\"mobile OS\",\"phonetic\":\"/ai ou es/\",\"example\":\"The app runs on iOS.\"}" \
+            http://127.0.0.1:17777/api/v1/plugins/english/review/add > /tmp/backend-english-add.json
+          cat /tmp/backend-english-add.json; echo
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/plugins/english/review/next?deck=$DECK" > /tmp/backend-english-next.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-english-next.json'))
+          assert d.get('ok') is True, d
+          assert (d.get('card') or {}).get('word') == 'ios', d
+          print('review/next ok: card ios')
+          PY
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt -H 'Content-Type: application/json' \
+            -d "{\"deck_id\":\"$DECK\",\"word\":\"ios\",\"rating\":\"good\"}" \
+            http://127.0.0.1:17777/api/v1/plugins/english/review/grade > /tmp/backend-english-grade.json
+          cat /tmp/backend-english-grade.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-english-grade.json'))
+          assert d.get('ok') is True and d.get('rating') == 'good', d
+          assert d.get('next_due'), d
+          print('review/grade ok: fsrs scheduled')
+          PY
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            http://127.0.0.1:17777/api/v1/plugins/english/decks > /tmp/backend-english-decks.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-english-decks.json'))
+          assert d.get('ok') is True, d
+          custom=[x for x in d.get('decks', []) if x.get('title') == 'iOS CI Deck']
+          assert custom and custom[0].get('total') == 1, d
+          print('english decks ok:', [(x.get('id'), x.get('total')) for x in d.get('decks', [])][-2:])
+          PY
+
+          echo "--- real business: KB collections (iOS FTS5 fallback) ---"
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            http://127.0.0.1:17777/api/v1/kb/collections > /tmp/backend-kb-collections.json
+          cat /tmp/backend-kb-collections.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-kb-collections.json'))
+          ids=[c.get('id') for c in d.get('collections', [])]
+          assert 'default-study' in ids, d
+          print('kb collections ok (FTS5 fallback):', ids)
+          PY
+          curl -fsS --max-time 30 -b /tmp/backend-cookies.txt \
+            'http://127.0.0.1:17777/api/v1/kb/documents?page=1&limit=5' > /tmp/backend-kb-documents.json
+          cat /tmp/backend-kb-documents.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-kb-documents.json'))
+          assert isinstance(d.get('documents'), list) and 'total' in d, d
+          print('kb documents ok')
+          PY
+
+          echo "--- real upload: TXT (parse + persist) ---"
+          printf 'Zhishi iOS local KB upload test. 本地知识库上传验证，包含中文与 English text.' > /tmp/ios-upload-note.txt
+          curl -fsS --max-time 40 -b /tmp/backend-cookies.txt \
+            -F 'file=@/tmp/ios-upload-note.txt;type=text/plain' -F 'collection_id=default-study' \
+            http://127.0.0.1:17777/api/v1/kb/upload > /tmp/backend-upload-txt.json
+          cat /tmp/backend-upload-txt.json; echo
+          TXT_ID=$(python3 -c 'import json; print(json.load(open("/tmp/backend-upload-txt.json")).get("document_id",""))')
+          test -n "$TXT_ID"
+          curl -fsS --max-time 40 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/kb/documents/$TXT_ID/content" > /tmp/backend-txt-content.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-txt-content.json'))
+          assert 'Zhishi iOS local KB upload test' in d.get('content',''), d
+          assert '本地知识库上传验证' in d.get('content',''), d
+          print('txt upload content ok')
+          PY
+
+          echo "--- real upload: PDF (pdfminer text + segments) ---"
+          curl -fsS --max-time 60 -b /tmp/backend-cookies.txt \
+            -F 'file=@fixtures/ios-paper.pdf;type=application/pdf' -F 'collection_id=default-study' \
+            http://127.0.0.1:17777/api/v1/kb/upload > /tmp/backend-upload-pdf.json
+          cat /tmp/backend-upload-pdf.json; echo
+          PDF_ID=$(python3 -c 'import json; print(json.load(open("/tmp/backend-upload-pdf.json")).get("document_id",""))')
+          test -n "$PDF_ID"
+          PDF_OK=0
+          for i in $(seq 1 45); do
+            curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+              "http://127.0.0.1:17777/api/v1/kb/documents/$PDF_ID/segments" > /tmp/backend-pdf-segments.json 2>/dev/null || true
+            if python3 -c "import json; d=json.load(open('/tmp/backend-pdf-segments.json')); raise SystemExit(0 if d.get('segment_status')=='completed' and 'Zhishi iOS PDF upload test' in json.dumps(d,ensure_ascii=False) else 1)" 2>/dev/null; then
+              PDF_OK=1; break
+            fi
+            sleep 2
+          done
+          cat /tmp/backend-pdf-segments.json; echo
+          test "$PDF_OK" = "1"
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/kb/documents/$PDF_ID/content" > /tmp/backend-pdf-content.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-pdf-content.json'))
+          assert 'Second line: local knowledge base upload' in d.get('content',''), d
+          print('pdf upload content ok (pdfminer path)')
+          PY
+          echo "--- real upload: DOCX (stdlib fallback on iOS) ---"
+          curl -fsS --max-time 60 -b /tmp/backend-cookies.txt \
+            -F 'file=@fixtures/ios-sample.docx;type=application/vnd.openxmlformats-officedocument.wordprocessingml.document' \
+            -F 'collection_id=default-study' \
+            http://127.0.0.1:17777/api/v1/kb/upload > /tmp/backend-upload-docx.json
+          cat /tmp/backend-upload-docx.json; echo
+          DOCX_ID=$(python3 -c 'import json; print(json.load(open("/tmp/backend-upload-docx.json")).get("document_id",""))')
+          test -n "$DOCX_ID"
+          DOCX_OK=0
+          for i in $(seq 1 30); do
+            curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+              "http://127.0.0.1:17777/api/v1/kb/documents/$DOCX_ID/segments" > /tmp/backend-docx-segments.json 2>/dev/null || true
+            if python3 -c "import json; d=json.load(open('/tmp/backend-docx-segments.json')); raise SystemExit(0 if d.get('segment_status')=='completed' and 'Zhishi iOS DOCX' in json.dumps(d,ensure_ascii=False) and '| platform | ios |' in json.dumps(d,ensure_ascii=False) else 1)" 2>/dev/null; then
+              DOCX_OK=1; break
+            fi
+            sleep 1
+          done
+          cat /tmp/backend-docx-segments.json; echo
+          test "$DOCX_OK" = "1"
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/kb/documents/$DOCX_ID/content" > /tmp/backend-docx-content.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-docx-content.json'))
+          assert 'Zhishi iOS DOCX' in d.get('content',''), d
+          assert 'This DOCX fixture verifies' in d.get('content',''), d
+          print('docx upload content ok (iOS stdlib fallback)')
+          PY
+          echo "--- real upload: PDF with embedded images (pypdf fallback) ---"
+          curl -fsS --max-time 60 -b /tmp/backend-cookies.txt \
+            -F 'file=@fixtures/ios-image.pdf;type=application/pdf' -F 'collection_id=default-study' \
+            http://127.0.0.1:17777/api/v1/kb/upload > /tmp/backend-upload-imagepdf.json
+          cat /tmp/backend-upload-imagepdf.json; echo
+          IMG_ID=$(python3 -c 'import json; print(json.load(open("/tmp/backend-upload-imagepdf.json")).get("document_id",""))')
+          test -n "$IMG_ID"
+          IMG_OK=0
+          for i in $(seq 1 45); do
+            curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+              "http://127.0.0.1:17777/api/v1/kb/documents/$IMG_ID/segments" > /tmp/backend-imagepdf-segments.json 2>/dev/null || true
+            if python3 -c "import json; d=json.load(open('/tmp/backend-imagepdf-segments.json')); s=json.dumps(d,ensure_ascii=False); raise SystemExit(0 if d.get('segment_status')=='completed' and 'image_ios-image-pdf' in s and '![](images/' in s else 1)" 2>/dev/null; then
+              IMG_OK=1; break
+            fi
+            sleep 1
+          done
+          cat /tmp/backend-imagepdf-segments.json; echo
+          test "$IMG_OK" = "1"
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt \
+            "http://127.0.0.1:17777/api/v1/kb/documents/$IMG_ID/images" > /tmp/backend-imagepdf-images.json
+          cat /tmp/backend-imagepdf-images.json; echo
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-imagepdf-images.json'))
+          imgs=d.get('images',[])
+          assert len(imgs) == 2, d
+          names=[x.get('file_name','') for x in imgs]
+          assert any(n.endswith('.jpeg') or n.endswith('.jpg') for n in names), names
+          assert any(n.endswith('.png') for n in names), names
+          print('image pdf: 2 images registered')
+          PY
+          IMG_URL=$(python3 -c 'import json; print(json.load(open("/tmp/backend-imagepdf-images.json"))["images"][0].get("url_path",""))')
+          curl -fsS --max-time 20 -b /tmp/backend-cookies.txt "http://127.0.0.1:17777$IMG_URL" -o /tmp/backend-imagepdf-first.bin
+          test -s /tmp/backend-imagepdf-first.bin
+          echo "image pdf ok: $IMG_ID -> $IMG_URL"
+
+          echo "docx upload ok: $DOCX_ID"
+
+          echo "uploads ok: txt=$TXT_ID pdf=$PDF_ID"
+
+          echo "--- memory after uploads (peak RSS + process sample) ---"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-after.json
+          cat /tmp/backend-health-after.json; echo
+
+          echo "--- WKWebView loaded real frontend ---"
+          CONTAINER=$(xcrun simctl get_app_container "$UDID" com.zhishi.backendserverpoc data 2>/dev/null || true)
+          if [ -n "$CONTAINER" ]; then
+            cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+          fi
+          for i in $(seq 1 30); do
+            if grep -q 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null; then
+              echo "WKWebView loaded marker found"; break
+            fi
+            sleep 2
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+          done
+          if ! grep -q 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null; then
+            echo "ERROR: WKWebView real frontend did not report didFinish" >&2
+            cat /tmp/backend-runtime.log >&2 || true
+            exit 1
+          fi
+          # verify bundled lxml/python-docx actually import on iOS (not just a stdlib fallback)
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-docx.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-health-docx.json'))
+          opt=d.get('optional',{})
+          assert isinstance(opt.get('lxml'), str) and not opt['lxml'].startswith('unavailable'), opt
+          assert isinstance(opt.get('docx'), str) and not opt['docx'].startswith('unavailable'), opt
+          assert opt.get('numpy_loaded') is False, opt
+          print('optional deps on iOS:', opt)
+          PY
+          echo "iOS lxml/python-docx import OK"
+          echo "--- lifecycle: real background -> foreground via Settings ---"
+          INIT_BEFORE=$(grep -c 'Python initialized' /tmp/backend-runtime.log 2>/dev/null || true)
+          echo "Python initialized count before background=$INIT_BEFORE"
+          xcrun simctl launch "$UDID" com.apple.Preferences
+          BG_OK=0
+          for i in $(seq 1 45); do
+            sleep 1
+            if [ "$i" = "20" ]; then xcrun simctl launch "$UDID" com.apple.Preferences >/dev/null 2>&1 || true; fi
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE background' /tmp/backend-runtime.log 2>/dev/null; then BG_OK=1; break; fi
+          done
+          if [ "$BG_OK" != "1" ]; then
+            echo "ERROR: did not observe didEnterBackground after launching Settings" >&2
+            exit 1
+          fi
+          echo "observed background"
+          xcrun simctl launch "$UDID" com.zhishi.backendserverpoc
+          FG_OK=0
+          for i in $(seq 1 40); do
+            sleep 1
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE foreground' /tmp/backend-runtime.log 2>/dev/null; then FG_OK=1; break; fi
+          done
+          if [ "$FG_OK" != "1" ]; then
+            echo "ERROR: did not observe willEnterForeground after relaunching app" >&2
+            exit 1
+          fi
+          echo "observed foreground"
+          INIT_AFTER=$(grep -c 'Python initialized' /tmp/backend-runtime.log 2>/dev/null || true)
+          START_AFTER=$(grep -c 'server.start_in_thread()' /tmp/backend-runtime.log 2>/dev/null || true)
+          test "$INIT_AFTER" = "$INIT_BEFORE"
+          test "$START_AFTER" = "1"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-after-bg.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('/tmp/backend-health-after-bg.json'))
+          assert d.get('status') == 'ok', d
+          print('backend alive after foreground; python initialized once; start_in_thread once')
+          PY
+          grep -E 'ZHISHI_POC_LIFECYCLE|Python initialized|server.start_in_thread' /tmp/backend-runtime.log | tail -20 > /tmp/backend-background-foreground.txt || true
+          cat /tmp/backend-background-foreground.txt || true
+
+          echo "--- lifecycle: real simulator memory warning ---"
+          # CoreSimulator delivers a UIKit memory warning when the device's memory_warning_simulation
+          # file mtime is updated (same mechanism as Simulator Debug > Simulate Memory Warning).
+          MEMWARN_FILE="$HOME/Library/Developer/CoreSimulator/Devices/$UDID/data/var/run/memory_warning_simulation"
+          echo "memory warning file: $MEMWARN_FILE"
+          ls -l "$MEMWARN_FILE" || true
+          touch "$MEMWARN_FILE"
+          MW_OK=0
+          for i in $(seq 1 20); do
+            sleep 1
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE memory_warning' /tmp/backend-runtime.log 2>/dev/null; then MW_OK=1; break; fi
+          done
+          if [ "$MW_OK" != "1" ]; then
+            echo "ERROR: did not observe memory_warning after touching memory_warning_simulation" >&2
+            tail -40 /tmp/backend-runtime.log >&2 || true
+            exit 1
+          fi
+          echo "observed memory warning"
+          INIT_MW=$(grep -c 'Python initialized' /tmp/backend-runtime.log 2>/dev/null || true)
+          test "$INIT_MW" = "1"
+          curl -fsS --max-time 20 http://127.0.0.1:17777/health > /tmp/backend-health-after-memwarning.json
+          grep -E 'ZHISHI_POC_LIFECYCLE|Python initialized|server.start_in_thread' /tmp/backend-runtime.log | tail -20 > /tmp/backend-memory-warning.txt || true
+          cat /tmp/backend-memory-warning.txt || true
+
+          echo "--- lifecycle: kill WebContent, expect automatic recovery ---"
+          BEFORE=$(grep -c 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null || true)
+          echo "WEBVIEW_LOADED count before=$BEFORE"
+          # 只杀模拟器的 WebKit 内容进程（App/Python 进程保留），验证 webViewWebContentProcessDidTerminate 恢复。
+          pkill -f 'com.apple.WebKit.WebContent' 2>/dev/null || true
+          RECOVERED=0
+          for i in $(seq 1 90); do
+            sleep 2
+            if [ -n "$CONTAINER" ]; then
+              cp "$CONTAINER/Library/Application Support/ZhishiRuntimePoC/runtime.log" /tmp/backend-runtime.log 2>/dev/null || true
+            fi
+            if grep -q 'ZHISHI_POC_LIFECYCLE webcontent_terminated' /tmp/backend-runtime.log 2>/dev/null; then
+              AFTER=$(grep -c 'ZHISHI_POC_WEBVIEW_LOADED' /tmp/backend-runtime.log 2>/dev/null || true)
+              if [ "$AFTER" -gt "$BEFORE" ]; then
+                echo "WebContent terminated; WKWebView reloaded (loaded count $BEFORE -> $AFTER) after $((i*2))s"
+                RECOVERED=1; break
+              fi
+            fi
+          done
+          grep -E 'ZHISHI_POC_LIFECYCLE|ZHISHI_POC_WEBVIEW_LOADED|ZHISHI_POC_WEBVIEW_LOAD_REQUESTED|ZHISHI_POC_WEBVIEW_DID_|ZHISHI_POC_WEBVIEW_PREWARM' /tmp/backend-runtime.log | tail -30 > /tmp/backend-lifecycle.txt || true
+          cat /tmp/backend-lifecycle.txt || true
+          if [ "$RECOVERED" != "1" ]; then
+            echo "ERROR: WebContent termination did not recover WKWebView" >&2
+            exit 1
+          fi
+          echo "POC_LIFECYCLE_WEBVIEW_RECOVERY_OK"
+
+          ps -axo pid,rss,comm | grep -E 'BackendServerPoC|WebContent|WebKit' | grep -v grep > /tmp/backend-memory.txt || true
+          echo "--- process memory (host ps, KB) ---"; cat /tmp/backend-memory.txt || true
+          echo "POC_BACKEND_SERVER_OK"
+
+      - name: Build BackendServerPoC device arm64 (unsigned compile check)
+        run: |
+          set -o pipefail
+          cd ios/runtime-poc
+          xcodebuild \
+            -project PythonRuntimePoC.xcodeproj \
+            -scheme BackendServerPoC \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build-backend-server-device \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee /tmp/ios-build-backend-server-device.log
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-backend-server-logs
+          if-no-files-found: ignore
+          path: |
+            /tmp/ios-build-backend-server-sim.log
+            /tmp/ios-build-backend-server-device.log
+            /tmp/backend-health.json
+            /tmp/backend-index.html
+            /tmp/backend-login.html
+            /tmp/backend-asset.js
+            /tmp/backend-auth-before.json
+            /tmp/backend-auth-after.json
+            /tmp/backend-setup.json
+            /tmp/backend-setup-headers.txt
+            /tmp/backend-protected.json
+            /tmp/backend-mineru.json
+            /tmp/backend-csrf.json
+            /tmp/backend-english-add.json
+            /tmp/backend-english-next.json
+            /tmp/backend-english-grade.json
+            /tmp/backend-english-decks.json
+            /tmp/backend-kb-collections.json
+            /tmp/backend-kb-documents.json
+            /tmp/backend-upload-txt.json
+            /tmp/backend-upload-pdf.json
+            /tmp/backend-txt-content.json
+            /tmp/backend-pdf-segments.json
+            /tmp/backend-pdf-content.json
+            /tmp/backend-upload-docx.json
+            /tmp/backend-docx-segments.json
+            /tmp/backend-docx-content.json
+            /tmp/backend-upload-imagepdf.json
+            /tmp/backend-imagepdf-segments.json
+            /tmp/backend-imagepdf-images.json
+            /tmp/backend-runtime.log
+            /tmp/backend-health-after.json
+            /tmp/backend-memory.txt
+            /tmp/backend-lifecycle.txt
+            /tmp/backend-background-foreground.txt
+            /tmp/backend-health-after-bg.json
+            /tmp/backend-memory-warning.txt
+            /tmp/backend-health-after-memwarning.json
+            /tmp/backend-health-docx.json

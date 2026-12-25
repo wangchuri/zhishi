@@ -133,3 +133,19 @@ docs/
 3. 新文档至少在本索引里登记一行。
 4. 被替代的整篇文档直接删除（Git 历史可查）；只有审查/验收记录放 `archive/`。
 5. 文档里的相对链接尽量用 `./`/`../`，移动文件后跑一次链接检查。
+
+
+## ios/ — iOS 本地 Python 运行时
+
+- [ios/README.md](./ios/README.md)：阶段状态、架构结论与约束。
+- [ios/DEPENDENCY_COMPATIBILITY.md](./ios/DEPENDENCY_COMPATIBILITY.md)：依赖兼容性报告（Phase 1）。
+- [ios/PHASE2_ACCEPTANCE.md](./ios/PHASE2_ACCEPTANCE.md)：Phase 2 模拟器/ARM64 编译验收记录。
+- [ios/PHASE3_ACCEPTANCE.md](./ios/PHASE3_ACCEPTANCE.md)：Phase 3 FastAPI / Pydantic v2 / 上传 / SSE / HTTPS 验收记录。
+- [ios/PHASE5_IMPORT_PROBE.md](./ios/PHASE5_IMPORT_PROBE.md)：Phase 5 真实 backend 导入探测与 iOS 依赖切片记录。
+- [ios/PHASE5_SERVER_ACCEPTANCE.md](./ios/PHASE5_SERVER_ACCEPTANCE.md)：Phase 5 真实 backend + 真实前端模拟器验收记录。
+- [ios/PHASE5_BUSINESS_ACCEPTANCE.md](./ios/PHASE5_BUSINESS_ACCEPTANCE.md)：Phase 5 真实业务 API（English/FSRS、KB FTS5）与 iOS 降级记录。
+- [ios/PHASE7_PERFORMANCE_LIFECYCLE.md](./ios/PHASE7_PERFORMANCE_LIFECYCLE.md)：Phase 7 启动计时/预编译/生命周期第一轮记录。
+- [ios/REGRESSION.md](./ios/REGRESSION.md)：后端全量测试 1318 passed / 1 skipped 与 Android/desktop 回归边界。
+- [ios/FINAL_STATUS.md](./ios/FINAL_STATUS.md)：iOS 运行时最终验收状态、未完成项与已知抖动。
+- [ios/XR_DEVICE.md](./ios/XR_DEVICE.md)：iPhone XR 真机部署步骤（需 Mac/Xcode/签名）。
+- [ios/runtime-poc/README.md](../ios/runtime-poc/README.md)：Phase 2 PoC 与 CI 说明。
