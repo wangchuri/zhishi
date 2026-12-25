@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - "ios/runtime-poc/fastapi_app/ios_server.py"
+      - "ios/runtime-poc/fastapi_app/ios_boot.py"
       - "ios/runtime-poc/fastapi_app/backend_probe.py"
       - "ios/runtime-poc/fastapi_app/fastapi_server.py"
       - "ios/runtime-poc/scripts/**"

@@ -4,7 +4,9 @@ import WebKit
 final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegate {
     var window: UIWindow?
 
-    private let port = 17777
+    private let port = 17777                 // real FastAPI/Uvicorn backend
+    private let frontendPort = 17778         // stdlib bootstrap: static SPA + API proxy
+    private var useBackendDirect = false
     private var webView: WKWebView?
     private var statusLabel: UILabel?
     private var didLoadLocalPage = false
@@ -63,6 +65,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         NSLog("ZHISHI_POC_WEBVIEW_PREWARM_START elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
     }
 
+    private var contentPort: Int { useBackendDirect ? port : frontendPort }
+
     private func startPythonRuntime() {
         guard let resourcePath = Bundle.main.resourcePath else {
             updateStatus("缺少应用资源目录")
@@ -108,11 +112,52 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
                 }
             }
         )
-        waitForHealth(attempts: 300)
+        // 先等极轻的 stdlib 前端 bootstrap（通常 <1s）即可显示真实 SPA；真 backend 继续在后台 import。
+        waitForBoot(attempts: 200)
+        waitForBackendHealth(attempts: 300)
     }
 
     private func updateStatus(_ text: String) {
         statusLabel?.text = text
+    }
+
+    /// 第一阶段：只等 stdlib bootstrap 的 /boot，让真实前端画面尽早出现。
+    /// backend import/uvicorn 仍可继续 20–60s，/api 请求由 bootstrap 代理等待 backend。
+    private func waitForBoot(attempts: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            for attempt in 1...attempts {
+                if self.bootIsReady() {
+                    NSLog("ZHISHI_POC_BOOT_READY attempt=\(attempt) elapsed_ms=%.0f", Date().timeIntervalSince(self.healthStartedAt) * 1000.0)
+                    DispatchQueue.main.async {
+                        self.realPageRequested = true
+                        NSLog("ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
+                        self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.frontendPort)/")!))
+                    }
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.25)
+            }
+            NSLog("ZHISHI_POC_BOOT_TIMEOUT")
+            // fallback: bootstrap 没起来时退回旧路径，等真 backend 再直连。
+            self.useBackendDirect = true
+            self.waitForHealth(attempts: 300)
+        }
+    }
+
+    /// 画面失败/重载时仍以真 backend /health 作为可服务判断；只记录、不阻塞首屏。
+    private func waitForBackendHealth(attempts: Int) {
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            for attempt in 1...attempts {
+                if self.healthIsReady() {
+                    NSLog("ZHISHI_POC_HEALTH_READY attempt=\(attempt) elapsed_ms=%.0f", Date().timeIntervalSince(self.healthStartedAt) * 1000.0)
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            NSLog("ZHISHI_POC_HEALTH_TIMEOUT")
+        }
     }
 
     private func waitForHealth(attempts: Int) {
@@ -125,7 +170,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
                         self.statusLabel?.text = "本地后端已就绪，正在加载页面…"
                         self.realPageRequested = true
                         NSLog("ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=%.0f", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
-                        self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
+                        self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.contentPort)/")!))
                     }
                     return
                 }
@@ -138,8 +183,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         }
     }
 
-    private func healthIsReady() -> Bool {
-        guard let url = URL(string: "http://127.0.0.1:\(port)/health") else { return false }
+    private func endpointIsReady(_ path: String, on port: Int) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)\(path)") else { return false }
         var request = URLRequest(url: url)
         request.timeoutInterval = 2
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -153,6 +198,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
         }.resume()
         _ = semaphore.wait(timeout: .now() + 2.5)
         return ready
+    }
+
+    private func healthIsReady() -> Bool {
+        endpointIsReady("/health", on: port)
+    }
+
+    private func bootIsReady() -> Bool {
+        endpointIsReady("/boot", on: frontendPort)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -268,7 +321,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, WKNavigationDelegat
                 self.isPrewarming = false
                 NSLog("ZHISHI_POC_WEBVIEW_LOAD_REQUESTED elapsed_ms=%.0f (reload)", Date().timeIntervalSince(self.appStartedAt) * 1000.0)
                 self.statusLabel?.isHidden = false
-                self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.port)/")!))
+                self.webView?.load(URLRequest(url: URL(string: "http://127.0.0.1:\(self.contentPort)/")!))
             }
         }
     }

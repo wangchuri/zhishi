@@ -22,6 +22,7 @@ from pathlib import Path
 logger = logging.getLogger("zhishi.ios")
 
 PORT = int(os.environ.get("ZHISHI_IOS_PORT") or 17777)
+FRONTEND_PORT = int(os.environ.get("ZHISHI_IOS_FRONTEND_PORT") or 17778)
 _BOOT_T0 = time.perf_counter()
 _STARTED_AT = time.time()
 _FIRST_HEALTH_MS = None
@@ -110,6 +111,22 @@ _DATA_DIR = _prepare_env()
 _ENV_MS = round((time.perf_counter() - _BOOT_T0) * 1000, 1)
 logger.info("iOS 数据目录：%s（env %.1f ms）", _DATA_DIR, _ENV_MS)
 
+# 先起极轻的 stdlib 前端 bootstrap（真实 SPA 静态文件 + API 代理），再 import 真后端，
+# 这样 WKWebView 可以先显示真实画面；/api 请求会等真 backend 就绪后再转发（Host 改写为
+# 前端端口，Cookie/Origin/CSRF 仍是同源）。backend 自身仍监听 PORT(17777)。
+_BOOTSTRAP = None
+try:
+    from ios_boot import start_bootstrap
+
+    _BOOTSTRAP = start_bootstrap(
+        web_dir=Path(__file__).resolve().parent / "web",
+        backend_port=PORT,
+        listen_port=FRONTEND_PORT,
+    )
+except Exception as _boot_exc:  # noqa: BLE001 - 前端 bootstrap 失败时 App 会退回直接等 backend
+    logger.warning("iOS 前端 bootstrap 启动失败：%s: %s", type(_boot_exc).__name__, _boot_exc)
+    print(f"[ios-boot] failed to start frontend bootstrap: {_boot_exc}", flush=True)
+
 # 配置与路径准备好之后才能 import 真后端（config 是模块级单例）。
 _IMPORT_T0 = time.perf_counter()
 from src.main import app  # noqa: E402
@@ -135,6 +152,8 @@ def health() -> dict:
         "python": os.sys.version.split()[0],
         "uptime_seconds": round(time.time() - _STARTED_AT, 1),
         "routes": len(app.routes),
+        "frontend_port": FRONTEND_PORT,
+        "bootstrap": _BOOTSTRAP is not None,
         "boot_ms": {
             "env": _ENV_MS,
             "backend_import": _IMPORT_MS,
