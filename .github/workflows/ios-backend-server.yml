@@ -152,7 +152,7 @@ jobs:
           h = json.load(open('/tmp/backend-health.json'))
           assert h.get('status') == 'ok', h
           assert h.get('platform') == 'ios', h
-          assert h.get('routes', 0) >= 70, h
+          assert h.get('routes', 0) >= 55, h
           print('health ok:', h)
           PY
 

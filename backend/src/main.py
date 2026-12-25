@@ -28,19 +28,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from .api.questions import router as questions_router
 from .api.exam_papers import router as exam_papers_router
 from .api.materials import router as materials_router
-from .api.quiz import router as quiz_router
-from .api.study_plan import router as study_plan_router
-from .api.tutor import router as tutor_router
-from .api.chat import router as chat_router
-from .api.companion import router as companion_router
 from .api.analytics import router as analytics_router
 from .api.tracking import router as tracking_router
-from .api.learning import router as learning_router
 from .api.tasks import router as tasks_router
-from .api.onboarding import router as onboarding_router
 from .api.system import router as system_router
 from .api.auth import router as auth_router
 from .api.uploads import router as uploads_router
@@ -388,19 +380,11 @@ async def _c6_failure_headers(request: Request, call_next):
 
 
 app.include_router(auth_router)
-app.include_router(questions_router)
 app.include_router(exam_papers_router)
 app.include_router(materials_router)
-app.include_router(quiz_router)
-app.include_router(study_plan_router)
-app.include_router(tutor_router)
-app.include_router(chat_router)
-app.include_router(companion_router)
 app.include_router(analytics_router)
 app.include_router(tracking_router)
-app.include_router(learning_router)
 app.include_router(tasks_router)
-app.include_router(onboarding_router)
 app.include_router(system_router)
 app.include_router(uploads_router)
 app.include_router(media_router)
@@ -409,22 +393,32 @@ app.include_router(sync_router)
 app.include_router(storage_router)
 app.include_router(points_router)
 
-_LAZY_ROUTERS = {
-    "/api/v1/kb": ".api.kb",
-    "/api/v1/parse": ".api.parse",
-}
+# (module, route-prefixes, needs KB init first). Heavy/LLM routes load on first matching request.
+_LAZY_ROUTERS = [
+    (".api.kb", ("/api/v1/kb",), True),
+    (".api.parse", ("/api/v1/parse",), True),
+    (".api.questions", ("/api/v1/questions",), False),
+    (".api.chat", ("/api/v1/chat",), False),
+    (".api.tutor", ("/api/v1/tutor",), False),
+    (".api.companion", ("/api/v1/companion",), False),
+    (".api.quiz", ("/api/v1/quiz",), False),
+    (".api.study_plan", ("/api/v1/study-plans",), False),
+    (".api.learning", ("/api/v1/reports", "/api/v1/training", "/api/v1/dashboard/suggestions"), False),
+    (".api.onboarding", ("/api/v1/me/profile", "/api/v1/onboarding"), False),
+]
 _LAZY_ROUTERS_LOADED: set[str] = set()
 _LAZY_ROUTER_LOCK = threading.Lock()
 
 
-def _load_lazy_router(module_rel: str) -> None:
+def _load_lazy_router(module_rel: str, needs_kb: bool = False) -> None:
     """Import + include a heavy router on first use, keeping it before the SPA catch-all."""
     if module_rel in _LAZY_ROUTERS_LOADED:
         return
     with _LAZY_ROUTER_LOCK:
         if module_rel in _LAZY_ROUTERS_LOADED:
             return
-        _ensure_kb_ready()
+        if needs_kb:
+            _ensure_kb_ready()
         module = importlib.import_module(module_rel, __package__)
         app.include_router(module.router)
         # FastAPI 0.165 appends a lazy `_IncludedRouter` wrapper at the end; move everything
@@ -444,12 +438,12 @@ def _load_lazy_router(module_rel: str) -> None:
 
 def _load_lazy_routers_for_path(path: str) -> None:
     if path in ("/openapi.json", "/docs", "/redoc"):
-        for module_rel in _LAZY_ROUTERS.values():
-            _load_lazy_router(module_rel)
+        for module_rel, _prefixes, needs_kb in _LAZY_ROUTERS:
+            _load_lazy_router(module_rel, needs_kb)
         return
-    for prefix, module_rel in _LAZY_ROUTERS.items():
-        if path == prefix or path.startswith(prefix + "/"):
-            _load_lazy_router(module_rel)
+    for module_rel, prefixes, needs_kb in _LAZY_ROUTERS:
+        if any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes):
+            _load_lazy_router(module_rel, needs_kb)
             return
 
 
