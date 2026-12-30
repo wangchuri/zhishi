@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from urllib.parse import parse_qs
 
 import httpx
@@ -16,10 +17,18 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from src.api import auth as auth_api
-from src.core.database import get_db
+from src.core.config import config
+from src.core.database import (
+    SessionLocal,
+    current_user_key,
+    default_engine,
+    get_db,
+)
 from src.core.errors import AppError
+from src.core.user_context import account_key_for_email
 from src.core.zhixu_client import ZhixuClient, ZhixuError
 from src.models import AuthUser, ZhixuAccount
 from src.services import auth as auth_service
@@ -522,3 +531,228 @@ def test_local_login_still_works(api, db):
     logout = api.post("/api/v1/auth/logout")
     assert logout.status_code == 200
     assert db.query(ZhixuAccount).count() == 0
+
+
+# ---- 账号切换保护 / 登出后可重登（生产同款 LazySession） ----
+
+
+@pytest.fixture()
+def lazy_api(isolate_login_background, monkeypatch):
+    """最小 FastAPI 应用，但 get_db 用生产同款延迟绑定会话（登录切库后写账号库）。"""
+    from src.services import captcha as _captcha
+
+    monkeypatch.setattr(_captcha, "verify_challenge", lambda *a, **k: (True, ""))
+
+    async def _no_cloud_captcha(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(auth_api, "_upstream_register_captcha_enabled", _no_cloud_captcha)
+    app = FastAPI()
+    app.include_router(auth_api.router)
+
+    @app.exception_handler(AppError)
+    async def _app_error_handler(request, exc: AppError):  # noqa: ARG001
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+
+    with TestClient(app) as client:
+        yield client
+
+
+def _unique_email() -> str:
+    return f"u-{uuid.uuid4().hex[:10]}@example.com"
+
+
+def _account_db_counts(key: str) -> tuple[int, int]:
+    """返回账号库里的 (会话数, 云端凭据数)。"""
+    import sqlite3
+
+    con = sqlite3.connect(config.user_dir(key) / "zhishi.db")
+    try:
+        sessions = con.execute("SELECT COUNT(*) FROM auth_sessions").fetchone()[0]
+        accounts = con.execute("SELECT COUNT(*) FROM zhixu_accounts").fetchone()[0]
+        return int(sessions), int(accounts)
+    finally:
+        con.close()
+
+
+def _ok_handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/api/v1/auth/users/me":
+        return httpx.Response(200, json={"id": 7})
+    if request.url.path == "/api/v1/auth/gateway-key":
+        return httpx.Response(200, json={"api_key": "sk-test", "llm_base_url": "http://zhixu.test/v1"})
+    return httpx.Response(200, json={"access_token": "tok-1"})
+
+
+def test_logout_is_public_and_works_without_cookie(db):  # noqa: ARG001 - 建表
+    from src.main import _PUBLIC_API, app as main_app
+
+    assert "/api/v1/auth/logout" in _PUBLIC_API
+    client = TestClient(main_app)
+    resp = client.post("/api/v1/auth/logout")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ok"] is True
+
+
+def test_zhixu_login_ignores_stale_session_when_cookie_missing(lazy_api, db, monkeypatch):
+    """库里有旧账号未过期会话、但请求没带 Cookie：不能被 409 永久锁死。"""
+    stale = auth_service.create_user(db, "啊噗a", "pw123456")
+    auth_service.create_session(db, stale)
+    email = _unique_email()
+    _use_transport(monkeypatch, _ok_handler)
+
+    resp = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email, "password": "pw123456"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert current_user_key() == account_key_for_email(email)
+    token = resp.cookies.get(auth_service.SESSION_COOKIE)
+    assert token
+    with SessionLocal() as current:
+        assert auth_service.resolve_session(current, token) is not None
+
+
+def test_logout_then_relogin_works_and_clears_device_sessions(lazy_api, db, monkeypatch):
+    """退出登录后清当前库 + 匿名设备库会话，随后同账号可立即重新登录。"""
+    stale = auth_service.create_user(db, "啊噗a", "pw123456")
+    stale_token = auth_service.create_session(db, stale)
+    email = _unique_email()
+    _use_transport(monkeypatch, _ok_handler)
+
+    first = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email, "password": "pw123456"},
+    )
+    assert first.status_code == 200, first.text
+    key = account_key_for_email(email)
+    assert current_user_key() == key
+
+    out = lazy_api.post("/api/v1/auth/logout")
+    assert out.status_code == 200, out.text
+    assert current_user_key() is None
+
+    with Session(bind=default_engine()) as device_db:
+        assert auth_service.resolve_session(device_db, stale_token) is None
+    assert _account_db_counts(key) == (0, 0)
+
+    again = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email, "password": "pw123456"},
+    )
+    assert again.status_code == 200, again.text
+    assert current_user_key() == key
+
+
+def test_logout_without_cookie_clears_stale_account_state(lazy_api, db, monkeypatch):  # noqa: ARG001
+    """浏览器丢了 Cookie 时仍能调 logout 清掉账号库残留并切回匿名库。"""
+    email = _unique_email()
+    _use_transport(monkeypatch, _ok_handler)
+    login = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email, "password": "pw123456"},
+    )
+    assert login.status_code == 200, login.text
+    key = account_key_for_email(email)
+    assert current_user_key() == key
+
+    lazy_api.cookies.clear()
+    out = lazy_api.post("/api/v1/auth/logout")
+    assert out.status_code == 200, out.text
+    assert current_user_key() is None
+    assert _account_db_counts(key) == (0, 0)
+
+    relogin = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email, "password": "pw123456"},
+    )
+    assert relogin.status_code == 200, relogin.text
+
+
+def test_zhixu_login_still_blocks_switching_with_active_session(lazy_api, db, monkeypatch):  # noqa: ARG001
+    """有效登录态还在时，直接登录另一个账号仍返回 409（保护不退化）。"""
+    email_a = _unique_email()
+    email_b = _unique_email()
+    _use_transport(monkeypatch, _ok_handler)
+    first = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email_a, "password": "pw123456"},
+    )
+    assert first.status_code == 200, first.text
+    key_a = account_key_for_email(email_a)
+    assert current_user_key() == key_a
+
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(str(request.url))
+        return _ok_handler(request)
+
+    _use_transport(monkeypatch, handler)
+    second = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email_b, "password": "pw123456"},
+    )
+
+    assert second.status_code == 409
+    assert "退出登录" in second.json()["detail"]
+    assert current_user_key() == key_a
+    assert called == []
+
+
+def test_zhixu_login_blocks_switching_over_active_local_session(lazy_api, db, monkeypatch):
+    """匿名库里有有效设备级本地会话时，切云端账号仍要先退出登录；退出后可重登。"""
+    auth_service.create_user(db, "啊噗a", "pw123456")
+    local_login = lazy_api.post(
+        "/api/v1/auth/login",
+        json={"username": "啊噗a", "password": "pw123456"},
+    )
+    assert local_login.status_code == 200, local_login.text
+
+    email = _unique_email()
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(str(request.url))
+        return _ok_handler(request)
+
+    _use_transport(monkeypatch, handler)
+    blocked = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email, "password": "pw123456"},
+    )
+    assert blocked.status_code == 409
+    assert current_user_key() is None
+    assert called == []
+
+    out = lazy_api.post("/api/v1/auth/logout")
+    assert out.status_code == 200, out.text
+    allowed = lazy_api.post(
+        "/api/v1/auth/zhixu/login",
+        json={"username": email, "password": "pw123456"},
+    )
+    assert allowed.status_code == 200, allowed.text
+    assert current_user_key() == account_key_for_email(email)
+
+
+def test_logout_origin_without_host_is_rejected():
+    from starlette.requests import Request
+
+    def _req(headers: list[tuple[bytes, bytes]]) -> Request:
+        return Request({"type": "http", "method": "POST", "path": "/", "headers": headers})
+
+    assert auth_api._logout_origin_ok(_req([(b"origin", b"http://evil.test")])) is False
+    assert (
+        auth_api._logout_origin_ok(
+            _req([(b"origin", b"http://localhost:5173"), (b"host", b"localhost:5173")])
+        )
+        is True
+    )
+
+
+def test_logout_rejects_cross_site_request(lazy_api, db):  # noqa: ARG001 - 建表
+    resp = lazy_api.post(
+        "/api/v1/auth/logout",
+        headers={"origin": "http://evil.test", "sec-fetch-site": "cross-site"},
+    )
+    assert resp.status_code == 403

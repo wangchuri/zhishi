@@ -15,6 +15,7 @@ import { useKbDocuments } from "@/hooks/useKbDocuments"
 import { onPageSynced, usePageSync } from "@/hooks/usePageSync"
 import { analyticsApi, quizApi, studyPlanApi, trainingApi } from "@/lib/api"
 import { getBlankRedoPref, setBlankRedoPref } from "@/lib/blankRedo"
+import { getPageCache, setPageCache } from "@/lib/pageCache"
 import { cn, formatAccuracy } from "@/lib/utils"
 import type { DocumentProgress, KnowledgeDoc, QuizResults, QuizSession, QuizSessionSummary, TagStatsResult } from "@/types"
 
@@ -123,6 +124,17 @@ function RowLabel({ title, detail, icon, fromAnalytics }: {
   )
 }
 
+type PracticeHubCache = {
+  sessions: QuizSessionSummary[]
+  activeSessions: QuizSessionSummary[] | null
+  plans: StudyPlanListItem[]
+  tagStats: TagStatsResult | null
+  examDocIds: string[]
+  documentProgress: Array<[string, DocumentProgress]>
+}
+
+const PRACTICE_CACHE_KEY = "practice:hub"
+
 /** 模板 B：刷题大厅，桌面使用发丝线列表，手机使用 InsetGroup。 */
 export function PracticeHubPage() {
   const navigate = useNavigate()
@@ -135,14 +147,17 @@ export function PracticeHubPage() {
     documents, loadingCollections, loadingDocuments, refreshDocuments,
   } = useKbDocuments({ preferZone: "study" })
 
+  const cached = getPageCache<PracticeHubCache>(PRACTICE_CACHE_KEY)
   const [blankRedo, setBlankRedo] = useState(() => getBlankRedoPref())
-  const [sessions, setSessions] = useState<QuizSessionSummary[]>([])
-  const [activeSessions, setActiveSessions] = useState<QuizSessionSummary[] | null>(null)
-  const [plans, setPlans] = useState<StudyPlanListItem[]>([])
-  const [tagStats, setTagStats] = useState<TagStatsResult | null>(null)
-  const [examDocIds, setExamDocIds] = useState<Set<string>>(new Set())
-  const [documentProgress, setDocumentProgress] = useState<Map<string, DocumentProgress>>(new Map())
-  const [loading, setLoading] = useState(true)
+  const [sessions, setSessions] = useState<QuizSessionSummary[]>(cached?.sessions ?? [])
+  const [activeSessions, setActiveSessions] = useState<QuizSessionSummary[] | null>(cached?.activeSessions ?? null)
+  const [plans, setPlans] = useState<StudyPlanListItem[]>(cached?.plans ?? [])
+  const [tagStats, setTagStats] = useState<TagStatsResult | null>(cached?.tagStats ?? null)
+  const [examDocIds, setExamDocIds] = useState<Set<string>>(() => new Set(cached?.examDocIds ?? []))
+  const [documentProgress, setDocumentProgress] = useState<Map<string, DocumentProgress>>(
+    () => new Map(cached?.documentProgress ?? []),
+  )
+  const [loading, setLoading] = useState(!cached)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
   const [startingDocId, setStartingDocId] = useState<string | null>(null)
@@ -175,14 +190,30 @@ export function PracticeHubPage() {
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
+    if (!getPageCache<PracticeHubCache>(PRACTICE_CACHE_KEY)) setLoading(true)
     setLoadError(null)
+    const patchCache = (patch: Partial<PracticeHubCache>) => {
+      const prev = getPageCache<PracticeHubCache>(PRACTICE_CACHE_KEY) ?? {
+        sessions: [],
+        activeSessions: null,
+        plans: [],
+        tagStats: null,
+        examDocIds: [],
+        documentProgress: [],
+      }
+      setPageCache<PracticeHubCache>(PRACTICE_CACHE_KEY, { ...prev, ...patch })
+    }
     quizApi.listSessionHistory(SESSION_HISTORY_LIMIT)
       .then((res) => {
-        if (!cancelled) setSessions(res.sessions ?? [])
+        if (cancelled) return
+        const nextSessions = res.sessions ?? []
+        setSessions(nextSessions)
+        patchCache({ sessions: nextSessions })
       })
       .catch((err: unknown) => {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : "刷题记录加载失败")
+        if (!cancelled && !getPageCache<PracticeHubCache>(PRACTICE_CACHE_KEY)) {
+          setLoadError(err instanceof Error ? err.message : "刷题记录加载失败")
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -190,7 +221,10 @@ export function PracticeHubPage() {
 
     void quizApi.listActiveSessions().catch(() => null)
       .then((res) => {
-        if (!cancelled) setActiveSessions(res?.sessions ?? null)
+        if (cancelled) return
+        const nextActive = res?.sessions ?? null
+        setActiveSessions(nextActive)
+        if (nextActive !== null) patchCache({ activeSessions: nextActive })
       })
 
     void Promise.all([
@@ -200,11 +234,20 @@ export function PracticeHubPage() {
       analyticsApi.getStats().catch(() => null),
     ]).then(([planRes, tags, exams, stats]) => {
       if (cancelled) return
-      setPlans(planRes?.plans ?? [])
-      setTagStats(tags)
+      const nextPlans = planRes?.plans ?? []
       const papers = Array.isArray(exams) ? exams : exams.papers ?? []
-      setExamDocIds(new Set(papers.map((paper) => paper.document_id || paper.id)))
-      setDocumentProgress(new Map((stats?.document_progress ?? []).map((entry) => [entry.document_id, entry])))
+      const nextExamIds = papers.map((paper) => paper.document_id || paper.id)
+      const nextProgressEntries: Array<[string, DocumentProgress]> = (stats?.document_progress ?? []).map((entry) => [entry.document_id, entry])
+      setPlans(nextPlans)
+      setTagStats(tags)
+      setExamDocIds(new Set(nextExamIds))
+      setDocumentProgress(new Map(nextProgressEntries))
+      patchCache({
+        plans: nextPlans,
+        tagStats: tags,
+        examDocIds: nextExamIds,
+        documentProgress: nextProgressEntries,
+      })
     })
     return () => {
       cancelled = true
@@ -461,7 +504,11 @@ export function PracticeHubPage() {
               <FilterPills label="资料类型" items={MATERIAL_FILTERS} value={materialFilter} onChange={setMaterialFilter} />
 
               {loadingCollections || loadingDocuments ? (
-                <Skeleton className="h-14 w-full rounded-lg" />
+                <div className="divide-y divide-line-light border-t border-line-light" aria-busy="true" aria-label="正在加载资料">
+                  <Skeleton className="my-2.5 h-[54px] w-full rounded-xl" />
+                  <Skeleton className="my-2.5 h-[54px] w-full rounded-xl" />
+                  <Skeleton className="my-2.5 h-[54px] w-full rounded-xl" />
+                </div>
               ) : visibleDocuments.length === 0 ? (
                 <div className="border-t border-line-light px-1 py-5 text-[13.5px] text-ink-soft">
                   {keyword ? "没找到这份资料，换个关键词试试" : documents.length > 0 ? "当前分区没有此类资料" : "当前分区还没有导入讲义或真题试卷"}
@@ -539,7 +586,10 @@ export function PracticeHubPage() {
             <section className="space-y-2">
               <h2 className="px-1 text-[15px] font-semibold text-ink md:px-0">错题场次与复测记录</h2>
               {loading || wrongHistory?.source !== sessions ? (
-                <p role="status" className="px-1 py-3 text-[13px] text-ink-disabled">正在汇总错题记录…</p>
+                <div role="status" aria-label="正在汇总错题记录" className="space-y-2.5 py-2">
+                  <Skeleton className="h-[52px] w-full rounded-xl" />
+                  <Skeleton className="h-[52px] w-full rounded-xl" />
+                </div>
               ) : (
                 <>
                   {reviewSessions.length > 0 && (
@@ -592,7 +642,13 @@ export function PracticeHubPage() {
                 开始薄弱专项训练
               </Button>
             </div>
-            {weakTags.length > 0 ? (
+            {loading && weakTags.length === 0 ? (
+              <div className="space-y-2.5 border-t border-line-light py-2" aria-busy="true" aria-label="正在加载薄弱考点">
+                <Skeleton className="h-[52px] w-full rounded-xl" />
+                <Skeleton className="h-[52px] w-full rounded-xl" />
+                <Skeleton className="h-[52px] w-full rounded-xl" />
+              </div>
+            ) : weakTags.length > 0 ? (
               <PracticeRows>
                 {weakTags.map((item) => (
                   <button key={item.tag} type="button" disabled={startingTargeted}

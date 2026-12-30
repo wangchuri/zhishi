@@ -28,6 +28,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { SearchInput } from "@/components/ui/search-input"
+import { SegmentedTabs } from "@/components/ui/segmented-tabs"
 import { Badge } from "@/components/ui/badge"
 import { Switch } from "@/components/ui/switch"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -68,6 +69,13 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { InsetGroup, InsetRow } from "@/components/blocks/InsetGroup"
 import { PageHeader } from "@/components/blocks/PageHeader"
 import { ProgressMeter } from "@/components/blocks/ProgressMeter"
@@ -188,9 +196,9 @@ const MOTION_TABS = [
 
 const MOTION_LABELS: Record<RouteTransitionKind, string> = {
   none: "初始页面",
-  tab: "Tab · 0px · 90ms",
-  push: "Push · +12px · 200ms",
-  pop: "Pop · −10px · 170ms",
+  tab: "Tab · +4px↑ · 150ms",
+  push: "Push · +14px · 220ms",
+  pop: "Pop · −12px · 170ms",
   modal: "Modal · 0.985× · 200ms",
 }
 
@@ -201,6 +209,8 @@ function MotionPreview() {
   const [route, setRoute] = useState<{ path: string; kind: RouteTransitionKind; label: string }>({
     path: "/", kind: "none", label: "今日",
   })
+  const [revealKey, setRevealKey] = useState(0)
+  const [segValue, setSegValue] = useState("all")
   const inDetail = route.path === "/library/example"
   const activeTab = MOTION_TABS.findIndex(({ path }) => path === (inDetail ? "/library" : route.path))
 
@@ -276,6 +286,33 @@ function MotionPreview() {
         <Button type="button" size="sm" variant="outline" disabled={!inDetail} onClick={() => navigatePreview("/library", "资料")}>
           返回资料
         </Button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-light pt-3">
+        <SegmentedTabs
+          size="sm"
+          value={segValue}
+          onChange={setSegValue}
+          tabs={[
+            { value: "all", label: "全部" },
+            { value: "notes", label: "笔记" },
+            { value: "tips", label: "阅读摘录" },
+          ]}
+        />
+        <Button type="button" size="sm" variant="ghost" onClick={() => setRevealKey((n) => n + 1)}>
+          重播显现与轻错峰
+        </Button>
+      </div>
+      <div key={revealKey} className="grid grid-cols-3 gap-2">
+        {[0, 1, 2].map((index) => (
+          <div
+            key={index}
+            style={{ "--stagger-index": index } as React.CSSProperties}
+            className="animate-stagger-item rounded-lg border border-line-light bg-surface px-3 py-2 text-caption text-ink-soft"
+          >
+            内容块 {index + 1} · {index * 30}ms
+          </div>
+        ))}
       </div>
     </div>
   )
@@ -398,6 +435,7 @@ export function DesignSystemPage() {
   const [sheetOpen, setSheetOpen] = useState(false)
   const [islandTab, setIslandTab] = useState(0)
   const [searchValue, setSearchValue] = useState("")
+  const [selectDemo, setSelectDemo] = useState("doc")
   const [demoMessage, setDemoMessage] = useState("")
   const [taskLimit, setTaskLimit] = useState("")
 
@@ -826,6 +864,28 @@ export function DesignSystemPage() {
                   <div className="space-y-3">
                     <p className="text-[12px] font-medium text-ink-soft">输入与检索控件</p>
                     <Input placeholder="标准输入框（rounded-sm 8px）" />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Select value={selectDemo} onValueChange={setSelectDemo}>
+                        <SelectTrigger size="sm" aria-label="小号下拉框">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="doc">文档或图片</SelectItem>
+                          <SelectItem value="camera">拍照</SelectItem>
+                          <SelectItem value="package">导入书本包</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Select value={selectDemo} onValueChange={setSelectDemo}>
+                        <SelectTrigger aria-label="默认下拉框" className="flex-1 min-w-[10rem]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="doc">文档或图片</SelectItem>
+                          <SelectItem value="camera">拍照</SelectItem>
+                          <SelectItem value="package">导入书本包</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
                     <SearchInput
                       value={searchValue}
                       onChange={(e) => setSearchValue(e.target.value)}

@@ -50,10 +50,12 @@ from .api.jobs import router as jobs_router
 from .api.sync import router as sync_router
 from .api.storage import router as storage_router
 from .api.points import router as points_router
+from .api.planning import router as planning_router
 from .core.config import config
 from .core.database import SessionLocal, init_db, migrate_legacy_data, restore_active_user
 from .core.errors import AppError
 from .core.paths import frontend_dist_dir, is_frozen, runtime_dir
+from .core.version import APP_VERSION, GIT_SHA
 from .services import auth as auth_service
 from .services.kb import ensure_default_collections, resume_interrupted_parses
 
@@ -78,7 +80,7 @@ async def _lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="知拾", version="0.1.0", lifespan=_lifespan)
+app = FastAPI(title="知拾", version=APP_VERSION, lifespan=_lifespan)
 
 # 插件接口必须在开始服务前挂上（内置插件是纯 Python 注册，毫秒级；
 # MCP 走 warmup_async 在后台连，不拖慢启动）
@@ -147,11 +149,14 @@ async def _cors_credentials_only_with_origin(request: Request, call_next):
         del response.headers["access-control-allow-credentials"]
     return response
 
-# 需要登录的白名单：这几个接口公开（首次初始化 / 登录 / 探活 / 清缓存）
+# 需要登录的白名单：这几个接口公开（首次初始化 / 登录 / 退出 / 探活 / 清缓存）
 _PUBLIC_API = {
     "/api/v1/auth/status",
     "/api/v1/auth/setup",
     "/api/v1/auth/login",
+    # 退出登录必须幂等可调：库里有未过期会话但客户端丢了 Cookie 时，
+    # 若不公开放行就会「登不出去、也登不进来」（handler 内部再做同源校验）
+    "/api/v1/auth/logout",
     # 云端账号（zhixu）：登录页此时还没有本地会话，必须放行
     "/api/v1/auth/zhixu/status",
     "/api/v1/auth/zhixu/login",
@@ -413,6 +418,7 @@ app.include_router(jobs_router)
 app.include_router(sync_router)
 app.include_router(storage_router)
 app.include_router(points_router)
+app.include_router(planning_router)
 
 _START_TIME = time.time()
 
@@ -421,6 +427,8 @@ _START_TIME = time.time()
 def health() -> dict:
     return {
         "status": "ok",
+        "version": APP_VERSION,
+        "git_sha": GIT_SHA or None,
         "uptime_seconds": int(time.time() - _START_TIME),
         "max_concurrency": config.max_concurrency,
     }

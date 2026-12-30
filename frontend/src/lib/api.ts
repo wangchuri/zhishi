@@ -315,8 +315,8 @@ export const authApi = {
   zhixuStatus() {
     return request<ZhixuStatus>("GET", "/api/v1/auth/zhixu/status")
   },
-  /** 本地图形人机验证（scene: login / register） */
-  captcha(scene: "login" | "register" = "login") {
+  /** 本地图形人机验证（scene: login / register / send_code） */
+  captcha(scene: "login" | "register" | "send_code" = "login") {
     return request<AuthCaptcha>("GET", `/api/v1/auth/captcha?scene=${encodeURIComponent(scene)}`)
   },
   /** 用 zhixu 账号登录（zhixu 拿邮箱当 username） */
@@ -354,7 +354,7 @@ export const authApi = {
     /** image provider 的图形码 id + 用户输入 */
     captcha_id?: string
     captcha_answer?: string
-    /** 本地图形人机验证（始终要求） */
+    /** 本地图形人机验证（云端未开验证时要求） */
     human_captcha_id?: string
     human_captcha_answer?: string
   }) {
@@ -374,7 +374,7 @@ export const authApi = {
       `/api/v1/auth/zhixu/register-captcha?scene=${encodeURIComponent(scene)}`,
     )
   },
-  /** 发邮箱验证码 */
+  /** 发邮箱/短信验证码 */
   zhixuSendCode(data: { email: string }) {
     return request<{ ok?: boolean; message?: string }>(
       "POST",

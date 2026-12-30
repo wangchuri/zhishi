@@ -24,6 +24,7 @@ export const domains: Record<string, string> = {
   cet_english: "大学英语",
 }
 export const domainName = (id: string, label?: string) => label || domains[id] || id.replaceAll("_", " ")
+export const domainOfId = (id: string, fallback = "") => (id.includes(":") ? id.split(":")[0] : fallback)
 export const nodeName = (id: string) => id.replace(/^[^:]+:/, "")
 export const labels = {
   mastered: "真正掌握",
@@ -94,6 +95,18 @@ export interface Edge {
   source: string
   target: string
   weight?: number
+}
+export type GraphViewMode = "stages" | "star"
+export interface FootprintNode extends Point {
+  domain: string
+  domain_label?: string
+}
+export interface FootprintEdge extends Edge {
+  kind: "inner" | "cross"
+}
+export interface FootprintGraph {
+  nodes: FootprintNode[]
+  edges: FootprintEdge[]
 }
 export interface Graph {
   domain: string

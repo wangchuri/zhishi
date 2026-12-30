@@ -125,10 +125,13 @@ Set-Cookie: zhishi_session=7f3c1e9a4b2d4c8e9f0a1b2c3d4e5f60; Max-Age=2592000; Pa
 /api/v1/auth/status
 /api/v1/auth/setup
 /api/v1/auth/login
+/api/v1/auth/logout
 /api/v1/auth/zhixu/status
 /api/v1/auth/zhixu/login
 /api/v1/auth/zhixu/register
 /api/v1/auth/zhixu/send-code
+/api/v1/auth/zhixu/register-policy
+/api/v1/auth/zhixu/register-captcha
 /api/v1/pwa-reset
 ```
 
@@ -203,7 +206,7 @@ data: [DONE]\n\n
 | auth | `GET /auth/status` | 是否已初始化 / 是否已登录 |
 | auth | `POST /auth/setup` | 首次初始化管理员 |
 | auth | `POST /auth/login` | 本地账号登录 |
-| auth | `POST /auth/logout` | 退出（清会话） |
+| auth | `POST /auth/logout` | 退出（公开幂等；清会话/凭据并切回匿名库） |
 | auth | `GET /auth/me` | 当前用户名 |
 | auth | `POST /auth/zhixu/login` | 云端账号登录（代理 zhixu） |
 | auth | `POST /auth/zhixu/register` | 云端注册 |
@@ -399,7 +402,7 @@ Host: <服务器地址>
 
 ## 5. 鉴权 auth
 
-前缀 `/api/v1/auth`。除 `status` / `setup` / `login` / `zhixu/*` 外都需要会话。
+前缀 `/api/v1/auth`。除 `status` / `setup` / `login` / `logout` / `zhixu/*` 外都需要会话（`logout` 公开幂等，handler 内做同源校验）。
 
 ### 5.1 `GET /auth/status`
 
@@ -476,7 +479,11 @@ Cookie: zhishi_session=...
 { "ok": true }
 ```
 
-响应同时带 `Set-Cookie: zhishi_session=""; ... Max-Age=0` 清 Cookie。
+- **公开且幂等**：不要求 Cookie 有效；会话已失效/浏览器丢了 Cookie 也返回 `200`，
+  并清理当前库与匿名设备库的全部 `auth_sessions`、停止该账号的网关 Key 续期线程、
+  清空 `ZhixuAccount` 凭据并 `switch_user(None)` 切回匿名库；
+- 跨站请求（`Origin` 与 `Host` 不同源，或 `Sec-Fetch-Site: cross-site`）返回 `403`；
+- 响应同时带 `Set-Cookie: zhishi_session=""; ... Max-Age=0` 清 Cookie。
 
 ### 5.5 `GET /auth/me`
 
@@ -516,7 +523,11 @@ Content-Type: application/json
 | 连不上 zhixu | `502`，`detail` 透传上游 |
 | 超时 | `504` |
 | 未返回 access_token | `502 {"detail":"zhixu 未返回 access_token，请检查服务器地址是否正确"}` |
+| 当前请求已有其他账号的有效登录态 | `409 {"detail":"当前设备已有账号在使用，请先退出登录再切换账号"}` |
 | 频率限制 | `429` |
+
+> 账号切换保护只认**本次请求实际携带的有效会话**；库里的残留/过期会话行、
+> 浏览器已丢失 Cookie 的会话不会阻止登录。
 
 ### 5.7 `POST /auth/zhixu/register`
 

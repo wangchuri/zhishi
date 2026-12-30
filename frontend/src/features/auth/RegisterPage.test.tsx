@@ -133,7 +133,9 @@ describe("注册页（云端账号）", () => {
     renderRegister()
     await fillForm({ email: "13800138000" })
     await user.click(screen.getByRole("button", { name: "发送验证码" }))
-    await waitFor(() => expect(sendCodeMock).toHaveBeenCalledWith({ email: "13800138000" }))
+    await waitFor(() =>
+      expect(sendCodeMock).toHaveBeenCalledWith(expect.objectContaining({ email: "13800138000" })),
+    )
     expect(await screen.findByText("验证码已发送，请查收短信")).toBeInTheDocument()
 
     await user.click(screen.getByRole("button", { name: "注册" }))
@@ -182,13 +184,15 @@ describe("注册页（云端账号）", () => {
     expect(email.getAttribute("autocomplete")).toBe("username")
   })
 
-  it("点「发送验证码」→ 调接口 → 按钮进入 60 秒倒计时且不可再点", async () => {
+  it("点「发送验证码」→ 调接口并进入 60 秒倒计时，倒计时期间按钮不可重复点", async () => {
     const user = userEvent.setup()
     renderRegister()
     await user.type(screen.getByPlaceholderText("邮箱或手机号"), "a@b.com")
     await user.click(screen.getByRole("button", { name: "发送验证码" }))
 
-    await waitFor(() => expect(sendCodeMock).toHaveBeenCalledWith({ email: "a@b.com" }))
+    await waitFor(() =>
+      expect(sendCodeMock).toHaveBeenCalledWith({ email: "a@b.com" }),
+    )
     const button = await screen.findByRole("button", { name: /60 秒后重发/ })
     expect(button).toBeDisabled()
     await user.click(button)

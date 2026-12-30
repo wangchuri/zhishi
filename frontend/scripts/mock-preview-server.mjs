@@ -2,26 +2,57 @@
 import { createServer } from "node:http"
 import { randomUUID } from "node:crypto"
 import { crc32 } from "node:zlib"
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
+import { dirname } from "node:path"
+
+import {
+  KAOYAN_ACCOUNT,
+  KAOYAN_DEFAULT_TODAY,
+  KAOYAN_DOC_ID,
+  KAOYAN_DOC_NAME,
+  buildKaoyanPreview,
+  buildKaoyanTinaSegments,
+  computeKaoyanPace,
+  createKaoyanQuestions,
+  createKaoyanState,
+  dayBudget,
+  kaoyanGraphs,
+  kaoyanStages,
+  makeKaoyanCaptchaSvg,
+  makeKaoyanPdfBuffer,
+  registerKaoyanPointsRoutes,
+  shiftISO,
+} from "./mock-scenarios/kaoyan-math1.mjs"
+import {
+  getKaoyanCoverPng,
+  getKaoyanPages,
+  registerKaoyanExtraRoutes,
+} from "./mock-scenarios/kaoyan-pages-data.mjs"
 
 const port = Number(process.env.PORT || 17788)
+const scenario = process.env.MOCK_SCENARIO || "default"
+const isKaoyan = scenario === "kaoyan_math1"
+const stateFile = (process.env.MOCK_STATE_FILE || "").trim()
+const freshStart = process.env.MOCK_FRESH_START === "1"
 const modes = new Set(["enabled", "404", "501", "html"])
 const defaultMode = process.env.MOCK_PLANNING_MODE || "enabled"
 if (!modes.has(defaultMode)) throw new Error(`Unknown MOCK_PLANNING_MODE: ${defaultMode}`)
 const tcnModes = new Set(["ready", "empty", "logged_out", "paused", "no_graph", "partial_error", "error"])
 const defaultTcnMode = process.env.MOCK_TCN_MODE || "ready"
 if (!tcnModes.has(defaultTcnMode)) throw new Error("Unknown MOCK_TCN_MODE")
-const today = process.env.MOCK_TODAY || "2026-12-16"
+const today = process.env.MOCK_TODAY || (isKaoyan ? KAOYAN_DEFAULT_TODAY : "2026-12-16")
 const date = (days) => new Date(Date.parse(today) + days * 86_400_000).toISOString().slice(0, 10)
 const now = `${today}T08:00:00+08:00`
 const clockStarted = Date.now()
 const planningNow = () => Date.parse(now) + Date.now() - clockStarted
-const account = "learner@example.test"
-const docId = "doc-notes"
-const docName = "离散数学学习讲义"
+const account = isKaoyan ? KAOYAN_ACCOUNT : "learner@example.test"
+const docId = isKaoyan ? KAOYAN_DOC_ID : "doc-notes"
+const docName = isKaoyan ? KAOYAN_DOC_NAME : "离散数学学习讲义"
 const ok = { ok: true }
 const emptyBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXOQAAAAASUVORK5CYII=", "base64")
 
 function readingPdf() {
+  if (isKaoyan) return makeKaoyanPdfBuffer()
   const text = "BT /F1 18 Tf 58 760 Td (Discrete Mathematics: Equivalence Relations) Tj ET"
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -86,15 +117,19 @@ const primaryDocument = {
 const documents = [primaryDocument, { ...primaryDocument, id: "doc-linear", name: "线性代数复习提纲", question_count: 0 }]
 const statuses = ["correct", "wrong", "partial", "unknown"]
 const stems = ["集合的交集包含哪些元素？", "怎样判断一个关系是否自反？", "等价关系需要满足哪些条件？", "偏序与全序有什么区别？"]
-const questions = stems.map((stem, index) => ({
+const defaultQuestions = stems.map((stem, index) => ({
   id: `q-${index + 1}`, question_id: `q-${index + 1}`, document_id: docId,
   order_index: index, stem, question_type: "single_choice", answered: false,
   options: [{ key: "A", text: "检查定义中的每一个条件" }, { key: "B", text: "只检查一个例子" }],
 }))
-const grade = (questionId, status, userAnswer) => ({
-  question_id: questionId, status, correct_answer: "A", user_answer: userAnswer,
-  explanation: "逐条对照定义，再用一个小例子检验。", grade_method: "string",
-})
+const questions = isKaoyan ? createKaoyanQuestions() : defaultQuestions
+const grade = (questionId, status, userAnswer) => {
+  const matched = questions.find((item) => item.id === questionId)
+  return {
+    question_id: questionId, status, correct_answer: matched?.correct_answer ?? "A", user_answer: userAnswer,
+    explanation: matched?.explanation ?? "逐条对照定义，再用一个小例子检验。", grade_method: "string",
+  }
+}
 const oldId = "quiz-original"
 function makeQuiz(id, title, selected, finished = false) {
   return {
@@ -106,6 +141,7 @@ function makeQuiz(id, title, selected, finished = false) {
   }
 }
 function freshState() {
+  if (isKaoyan) return createKaoyanState({ today, now, defaultTcnMode })
   return {
     tcnMode: defaultTcnMode, tcnEnabled: defaultTcnMode !== "paused",
     authenticated: true, planningMode: defaultMode, triggerConflictOnce: false, expirePreviewOnce: false,
@@ -127,7 +163,55 @@ function freshState() {
     }]]), noteFolders: new Set(["离散数学"]), sequence: 0,
   }
 }
-let state = freshState()
+function serializeState(value) {
+  return JSON.stringify(value, (_key, item) => {
+    if (item instanceof Map) return { __mockType: "Map", entries: [...item.entries()] }
+    if (item instanceof Set) return { __mockType: "Set", values: [...item.values()] }
+    if (Buffer.isBuffer(item)) return { __mockType: "Buffer", base64: item.toString("base64") }
+    return item
+  })
+}
+
+function deserializeState(raw) {
+  return JSON.parse(raw, (_key, item) => {
+    if (item && typeof item === "object") {
+      if (item.__mockType === "Map" && Array.isArray(item.entries)) return new Map(item.entries)
+      if (item.__mockType === "Set" && Array.isArray(item.values)) return new Set(item.values)
+      if (item.__mockType === "Buffer" && typeof item.base64 === "string") return Buffer.from(item.base64, "base64")
+    }
+    return item
+  })
+}
+
+function persistState() {
+  if (!stateFile) return
+  try {
+    mkdirSync(dirname(stateFile), { recursive: true })
+    const tmp = `${stateFile}.tmp`
+    writeFileSync(tmp, serializeState({ scenario, today, state }), "utf8")
+    renameSync(tmp, stateFile)
+  } catch (err) {
+    console.warn(`[mock] failed to persist state to ${stateFile}:`, err?.message || err)
+  }
+}
+
+function loadInitialState() {
+  if (stateFile && !freshStart && existsSync(stateFile)) {
+    try {
+      const parsed = deserializeState(readFileSync(stateFile, "utf8"))
+      if (parsed?.scenario === scenario && parsed?.today === today && parsed?.state) {
+        console.log(`[mock] restored persisted state from ${stateFile}`)
+        return parsed.state
+      }
+    } catch (err) {
+      console.warn(`[mock] failed to restore persisted state, starting fresh:`, err?.message || err)
+    }
+  }
+  return freshState()
+}
+
+let state = loadInitialState()
+if (stateFile) persistState()
 const nextId = (type) => `${type}-${++state.sequence}`
 const englishWordbookId = "english_wordbook"
 const englishWordbookName = "英语生词本"
@@ -144,7 +228,13 @@ const pluginSkills = () => [
   ...(state.englishWordbookEnabled ? englishWordbookSkills : []),
   ...(state.pluginEnabled ? [{ plugin_id: pluginId, plugin_name: pluginName, name: "关系辨析", description: "用一个小例子复习关系的定义。", icon: "book" }] : []),
 ]
-const pluginStatus = () => ({ builtin: [{
+const pluginStatus = () => ({
+  mcp: { configured: true, connected: true, servers: [{ server_id: "math-tools", tools: ["sympy_eval", "latex_check"] }] },
+  hooks: { "question.presented": ["english_wordbook"], "document.parsed": ["tcn"] },
+  errors: [],
+  plugins_dir: "storage/plugins",
+  api_version: "1.2",
+  builtin: [{
   plugin_id: "tcn", name: "可信认知网络", version: "0.3.1", tier: "core", preinstalled: true,
   hide_from_market: true, nav_hidden: true, official: true, source: "builtin", author: "竹生万序",
   enabled: state.tcnEnabled, state: state.tcnEnabled ? "ready" : "disabled", trust: "official",
@@ -156,7 +246,7 @@ const pluginStatus = () => ({ builtin: [{
   enabled: state.englishWordbookEnabled, state: state.englishWordbookEnabled ? "ready" : "disabled", trust: "official",
   routes: state.englishWordbookEnabled ? ["/words", "/stats"] : [],
   tools: [], features: ["单词讲解", "背单词"], prompt: true,
-}], external: [{
+}], external: isKaoyan ? [] : [{
   plugin_id: pluginId, name: pluginName, description: "练习离散数学中的关系与映射。", version: "1.0.0",
   source: "external", author: "竹生万序", enabled: state.pluginEnabled, official: true, trust: "verified",
   state: state.pluginEnabled ? "ready" : "disabled", routes: state.pluginEnabled ? ["/exercise"] : [],
@@ -201,14 +291,17 @@ const login = ({ body }) => {
   { "Set-Cookie": "zhujian_mock=1; Path=/; HttpOnly; SameSite=Lax" })
 }
 get("/auth/status", ({ req }) => ({ configured: true, authenticated: authenticated(req), username: authenticated(req) ? account : null }))
+get("/auth/captcha", ({ query }) => ({ captcha_id: isKaoyan ? `mock-cap-${++state.sequence}` : "mock-cap", image_data_url: isKaoyan ? makeKaoyanCaptchaSvg(["K7mX9", "R4pQ2", "H8nW3"][state.sequence % 3]) : "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iNDAiPjwvc3ZnPg==", expires_in: 300, scene: query.get("scene") || "login", case_sensitive: true, length: 5 }))
 get("/auth/zhixu/status", ({ req }) => ({ configured: true, base_url: "https://preview.example.test", logged_in: state.tcnMode !== "logged_out" && authenticated(req), email: state.tcnMode !== "logged_out" && authenticated(req) ? account : null }))
 for (const path of ["/auth/login", "/auth/setup", "/auth/zhixu/login", "/auth/zhixu/device-session"]) post(path, login)
+post("/activity/heartbeat", () => ok)
 post("/auth/logout", () => {
   state.authenticated = false
   return response(200, ok, { "Set-Cookie": "zhujian_mock=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" })
 })
 get("/auth/me", ({ req }) => authenticated(req) ? { username: account } : fail(401, "请先登录"))
-get("/auth/me/points", { balance: 180, available: 180, frozen_amount: 0, display_balance: 180, currency: "credits" })
+get("/auth/me/points", () => isKaoyan ? { balance: state.points.balance, available: state.points.available, frozen_amount: 0, display_balance: state.points.balance, currency: "credits" } : { balance: 180, available: 180, frozen_amount: 0, display_balance: 180, currency: "credits" })
+if (isKaoyan) registerKaoyanPointsRoutes({ get, post, getState: () => state, now, fail })
 get("/auth/me/storage", { used_bytes: 32040, limit_bytes: 104857600, plan_name: "竹渐体验" })
 get("/me/goal", () => state.goal)
 api("PUT", "/me/goal", ({ body }) => (state.goal = { ...state.goal, ...body }))
@@ -249,10 +342,15 @@ const tags = ["留出缓冲", "保留学习顺序"]
 const reason = "周四有缓冲时间，先保留今天的基础阅读。"
 function scheduleDay(day) {
   const weekday = new Date(day).getUTCDay()
-  const role = state.preferences.rest_weekdays.includes(weekday) ? "rest" : state.preferences.catchup_weekdays.includes(weekday) ? "catchup" : "study"
+  const { role, budget } = isKaoyan
+    ? dayBudget(state, day)
+    : (() => {
+        const r = state.preferences.rest_weekdays.includes(weekday) ? "rest" : state.preferences.catchup_weekdays.includes(weekday) ? "catchup" : "study"
+        const b = r === "rest" ? 0 : [0, 6].includes(weekday) ? state.preferences.weekend_daily_minutes : state.preferences.daily_minutes
+        return { role: r, budget: b }
+      })()
   const tasks = state.tasks.filter((item) => item.task_date === day)
   const planned = tasks.reduce((total, item) => total + item.estimated_minutes, 0)
-  const budget = role === "rest" ? 0 : [0, 6].includes(weekday) ? state.preferences.weekend_daily_minutes : state.preferences.daily_minutes
   return {
     date: day, day_role: role, budget_minutes: budget, planned_minutes: planned,
     completed_minutes: tasks.filter((item) => item.status === "completed").reduce((total, item) => total + item.estimated_minutes, 0),
@@ -272,7 +370,8 @@ get("/planning/plan", ({ query }) => {
     days.push(scheduleDay(new Date(time).toISOString().slice(0, 10)))
   }
   return { version: state.version, today, timezone: "Asia/Shanghai", day_boundary_hour: 4, generated_at: now,
-    goal: state.goal, stages: [], preferences: state.preferences, pace: { has_warning: false }, overdue_task_count: overdue().length, days }
+    goal: state.goal, stages: isKaoyan ? kaoyanStages(today) : [], preferences: state.preferences,
+    pace: isKaoyan ? computeKaoyanPace(state, today) : { has_warning: false }, overdue_task_count: overdue().length, days }
 })
 const preferences = () => ({ ...state.preferences, version: state.version })
 get("/planning/preferences", preferences)
@@ -306,9 +405,14 @@ function idempotent(req, pathname, body, apply) {
 post("/planning/preview", ({ req, pathname, body }) => idempotent(req, pathname, body, () => {
   if (body.expected_version !== state.version) return jsonConflict()
   const id = nextId("preview")
+  const eligible = overdue().filter((item) => !body.task_ids || body.task_ids.includes(item.id))
+  if (isKaoyan) {
+    const value = buildKaoyanPreview({ state, today, body, id, now, planningNow, eligible })
+    state.previews.set(id, value)
+    return value
+  }
   const target = body.mode === "move_to_today" ? today : date(1)
   const day = scheduleDay(target)
-  const eligible = overdue().filter((item) => !body.task_ids || body.task_ids.includes(item.id))
   const changes = eligible.map((item, index) => ({
     change_id: `${id}-${index}`, task_id: item.id, title: item.title, from_date: item.task_date, to_date: target,
     estimated_minutes: item.estimated_minutes, reason_code: "load_balance", reason_tags: tags, reason,
@@ -358,7 +462,7 @@ post("/planning/reminders/{id}/ack", ({ body }) => {
   if (body.action === "dismissed") state.reminderDismissed = true
   return ok
 })
-get("/chat/sessions", () => ({ sessions: [...state.chats.values()].map(({ id, title }) => ({ id, title, updated_at: now })) }))
+get("/chat/sessions", () => ({ sessions: [...state.chats.values()].map(({ id, title, updated_at }) => ({ id, title, updated_at: updated_at ?? now })) }))
 get("/chat/history", ({ query }) => ({ messages: state.chats.get(query.get("session_id"))?.messages ?? [] }))
 api("DELETE", "/chat/sessions/{id}", ({ params }) => ({ deleted: state.chats.delete(params.id) }))
 post("/chat/sessions/{id}/quiz-context", ok)
@@ -371,7 +475,9 @@ async function chat({ body, res }) {
   }
   const id = body.session_id || nextId("chat")
   const session = state.chats.get(id) ?? { id, title: body.content?.slice(0, 32) || "和 Tina 聊聊", messages: [] }
-  const segments = ["我们先看定义，再用一个小例子一起想。", "你愿意先说说这个关系需要检查哪几个条件吗？"]
+  const segments = isKaoyan
+    ? buildKaoyanTinaSegments(body.content, state, today)
+    : ["我们先看定义，再用一个小例子一起想。", "你愿意先说说这个关系需要检查哪几个条件吗？"]
   const assistantId = nextId("message")
   state.chats.set(id, session)
   session.messages.push({ id: nextId("message"), role: "user", content: body.content, created_at: now })
@@ -405,9 +511,9 @@ post("/companion/chat", chat)
 post("/tutor/sessions", ({ body }) => ({ ...body, id: nextId("tutor"), messages: [] }))
 get("/tutor/sessions/{id}", ({ params }) => ({ id: params.id, messages: [] }))
 post("/tutor/sessions/{id}/messages", chat)
-get("/companion/sessions/{id}", { messages: [] })
+if (!isKaoyan) get("/companion/sessions/{id}", { messages: [] })
 get("/kb/collections", () => ({ collections: [{ id: "collection-1", name: "我的资料", is_default: true, document_count: state.documents.length }] }))
-get("/kb/groups", { groups: [], total: 0 })
+if (!isKaoyan) get("/kb/groups", { groups: [], total: 0 })
 get("/kb/config", { configured: true })
 get("/kb/documents", ({ query }) => {
   const page = Number(query.get("page") || 1)
@@ -470,26 +576,112 @@ get("/kb/documents/{id}/export", ({ params, query }) => {
     ...(include_original ? { "original.pdf": readingPdf() } : {}),
   }), { "Content-Type": "application/zip", "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(`${document.name}-书本包.zip`)}` })
 })
-const learningPath = ({ params }) => ({ document_id: params.id, status: "generated", chapters: [
+const learningPath = ({ params }) => ({ document_id: params.id, status: "generated", chapters: isKaoyan ? [
+  { id: "chapter-1", title: "极限与连续", order: 1, key_points: ["极限概念", "无穷小阶比较", "洛必达法则"] },
+  { id: "chapter-2", title: "一元微分与中值定理", order: 2, key_points: ["罗尔与拉格朗日", "泰勒公式", "辅助函数构造"] },
+  { id: "chapter-3", title: "一元积分学", order: 3, key_points: ["换元积分", "变上限积分", "反常积分"] },
+] : [
   { id: "chapter-1", title: "集合与关系", order: 1, key_points: ["集合运算", "等价关系", "偏序与全序"] },
   { id: "chapter-2", title: "函数与映射", order: 2, key_points: ["单射", "满射"] },
 ] })
 get("/kb/documents/{id}/learning-path", learningPath)
 post("/kb/documents/{id}/learning-path", learningPath)
-get("/kb/documents/{id}/content", ({ params }) => ({
-  file_name: state.documents.find(({ id }) => params.id === id)?.name,
-  content: "# 集合与关系\n\n从自反、对称、传递三个条件开始。", total: 1, segments: [],
-}))
-get("/kb/documents/{id}/pages", { total: 1, pages: [{ page_number: 1, content: "集合与关系" }] })
+get("/kb/documents/{id}/content", ({ params }) => {
+  const doc = state.documents.find(({ id }) => params.id === id)
+  if (isKaoyan) {
+    const pages = getKaoyanPages(params.id)
+    return {
+      doc_id: params.id,
+      file_name: doc?.name ?? docName,
+      file_type: "pdf",
+      preview_mode: "markdown",
+      has_raw_file: false,
+      is_scanned_pdf: true,
+      pdf_page_count: pages.length,
+      content: pages.map((p) => p.content).join("\n\n---\n\n"),
+      total: pages.length,
+      segments: [],
+    }
+  }
+  return {
+    file_name: doc?.name,
+    content: "# 集合与关系\n\n从自反、对称、传递三个条件开始。", total: 1, segments: [],
+  }
+})
+get("/kb/documents/{id}/pages", ({ params }) => {
+  if (isKaoyan) {
+    const doc = state.documents.find(({ id }) => params.id === id)
+    const pages = getKaoyanPages(params.id)
+    return {
+      document_id: params.id,
+      document_name: doc?.name ?? docName,
+      total_pages: pages.length,
+      has_page_markers: true,
+      preview_mode: "markdown",
+      file_type: "pdf",
+      has_raw_file: false,
+      pages: pages.map((p) => ({
+        ...p,
+        char_start: 0,
+        char_end: p.content.length,
+        content_length: p.content.length,
+        has_builtin_questions: p.question_count > 0,
+      })),
+    }
+  }
+  return { total: 1, pages: [{ page_number: 1, content: "集合与关系" }] }
+})
+get("/kb/documents/{id}/pages/{num}", ({ params }) => {
+  if (isKaoyan) {
+    const pages = getKaoyanPages(params.id)
+    const found = pages.find((p) => p.page_number === Number(params.num)) ?? pages[0]
+    return {
+      ...found,
+      char_start: 0,
+      char_end: found.content.length,
+      content_length: found.content.length,
+      has_builtin_questions: found.question_count > 0,
+    }
+  }
+  return { page_number: Number(params.num), title: "集合与关系", content: "从自反、对称、传递三个条件开始。", preview: "集合与关系", char_start: 0, char_end: 20, content_length: 20, has_builtin_questions: false, is_key_page: false }
+})
 get("/kb/documents/{id}/file", () => response(200, readingPdf(), { "Content-Type": "application/pdf" }))
-get("/kb/documents/{id}/thumbnail", () => response(200, emptyBytes, { "Content-Type": "image/png" }))
+get("/kb/documents/{id}/thumbnail", ({ params }) => {
+  if (isKaoyan) {
+    const png = getKaoyanCoverPng(params.id)
+    if (png) return response(200, png, { "Content-Type": "image/png" })
+  }
+  return response(200, emptyBytes, { "Content-Type": "image/png" })
+})
 get("/kb/documents/{id}/images/{name}", () => response(200, emptyBytes, { "Content-Type": "image/png" }))
-get("/storage/items", { items: [] })
-get("/uploads/stats", { count: 0, bytes: 0 })
-get("/questions/jobs", { jobs: [] })
-get("/questions", { questions, total: questions.length })
-get("/exam-papers", { papers: [], total: 0 })
-get("/study-plans", { plans: [] })
+if (!isKaoyan) {
+  get("/storage/items", { items: [] })
+  get("/uploads/stats", { count: 0, bytes: 0 })
+  get("/questions/jobs", { jobs: [] })
+  get("/exam-papers", { papers: [], total: 0 })
+  get("/study-plans", { plans: [] })
+}
+get("/questions", ({ query }) => {
+  const docFilter = query.get("document_id")
+  const filtered = docFilter ? questions.filter((q) => q.document_id === docFilter) : questions
+  const answered = filtered.filter((_, idx) => idx < 4).length
+  return {
+    questions: filtered.map((q) => isKaoyan ? {
+      ...q,
+      answer: q.correct_answer,
+      difficulty: q.difficulty ?? 2,
+      user_answer_status: q.id === "km-q-1" || q.id === "km-q-2" ? "wrong" : q.id === "km-q-3" ? "unknown" : q.id === "km-q-4" ? "correct" : null,
+      attempt_count: ["km-q-1", "km-q-2"].includes(q.id) ? 2 : ["km-q-3", "km-q-4"].includes(q.id) ? 1 : 0,
+    } : q),
+    total: filtered.length,
+    document_id: docFilter,
+    answered_count: isKaoyan ? answered : 0,
+    correct_count: isKaoyan ? 1 : 0,
+    wrong_count: isKaoyan ? 2 : 0,
+    unknown_count: isKaoyan ? 1 : 0,
+    best_streak: isKaoyan ? 4 : 0,
+  }
+})
 
 const quizOut = ({ answers, ...session }) => ({ ...session, answered_count: answers.size })
 const quizSummary = (quiz) => {
@@ -507,12 +699,16 @@ post("/training/targeted/start", ({ body }) => {
     const existing = [...state.targeted.values()].reverse().find((entry) => entry.report_id === report_id && entry.session.status === "active")
     if (existing) return targetedOut(existing)
   }
-  const selected = questions.slice(1)
-  const session = makeQuiz(nextId("targeted"), "等价关系薄弱专项", selected)
+  const selected = isKaoyan ? questions.slice(0, 3) : questions.slice(1)
+  const session = makeQuiz(nextId("targeted"), isKaoyan ? "洛必达法则薄弱专项" : "等价关系薄弱专项", selected)
   state.quiz.set(session.id, session)
   const entry = { session, report_id, question_ids: selected.map(({ id }) => id),
-    weak_tags: [{ tag: "等价关系", wrong_count: 1, correct_count: 1, accuracy_rate: 0.25 }],
-    rationale: "优先复练错答和没有把握的题目。", agent_session_id: null }
+    weak_tags: isKaoyan
+      ? [{ tag: "洛必达法则", wrong_count: 3, correct_count: 1, accuracy_rate: 0.25 }]
+      : [{ tag: "等价关系", wrong_count: 1, correct_count: 1, accuracy_rate: 0.25 }],
+    rationale: isKaoyan
+      ? "溯源定位「洛必达法则」为泰勒公式与微分中值定理的前置断点，优先独立复练 3 道高频反例题。"
+      : "优先复练错答和没有把握的题目。", agent_session_id: null }
   state.targeted.set(session.id, entry)
   return targetedOut(entry)
 })
@@ -544,7 +740,10 @@ get("/quiz/sessions/{id}/results", quizRoute((quiz) => ({
   ...Object.fromEntries(statuses.map((status) => [`${status}_count`, [...quiz.answers.values()].filter((item) => item.status === status).length])),
   items: quiz.questions.filter((question) => quiz.answers.has(question.id)).map((question) => ({ ...quiz.answers.get(question.id), stem: question.stem })),
 })))
-const gradeBody = (body) => grade(body.question_id, body.status === "unknown" ? "unknown" : body.user_answer === "A" ? "correct" : "wrong", body.user_answer)
+const gradeBody = (body) => {
+  const expected = isKaoyan ? (questions.find((item) => item.id === body.question_id)?.correct_answer ?? "A") : "A"
+  return grade(body.question_id, body.status === "unknown" ? "unknown" : body.user_answer === expected ? "correct" : "wrong", body.user_answer)
+}
 post("/quiz/grade", ({ body }) => gradeBody(body))
 post("/quiz/sessions/{id}/answers", quizRoute((quiz, { body }) => {
   const question = quiz.questions.find(({ id }) => id === body.question_id)
@@ -556,28 +755,61 @@ post("/quiz/sessions/{id}/answers", quizRoute((quiz, { body }) => {
 }))
 post("/quiz/sessions/{id}/progress", quizRoute((quiz, { body }) => { quiz.progress_index = body.index; return ok }))
 post("/quiz/sessions/{id}/grade-all", quizRoute((quiz) => ({ graded: quiz.answers.size, total: quiz.total_questions })))
-post("/quiz/sessions/{id}/complete", quizRoute((quiz) => { quiz.status = "completed"; quiz.finished_at = now; return quizOut(quiz) }))
-get("/quiz/questions/{id}/notes", { notes: [] })
-get("/analytics/stats", {
+post("/quiz/sessions/{id}/complete", quizRoute((quiz) => {
+  quiz.status = "completed"
+  quiz.finished_at = now
+  if (isKaoyan) {
+    const hasLimits = quiz.questions.some((q) => (q.tags ?? []).includes("洛必达法则"))
+    if (hasLimits) {
+      const targetTask = state.tasks.find((item) => item.id === "task-limits")
+      if (targetTask) {
+        targetTask.status = "completed"
+        targetTask.completed_at = now
+      }
+      const correct = [...quiz.answers.values()].filter((a) => a.status === "correct").length
+      state.lhopitalMastered = correct >= 1 || quiz.answers.size >= 1
+      state.lhopitalScore = state.lhopitalMastered ? 0.78 : 0.56
+      state.lastSyncedNodes = ["洛必达法则", "微分中值定理", "泰勒公式"]
+      state.version++
+    }
+  }
+  return quizOut(quiz)
+}))
+if (!isKaoyan) get("/quiz/questions/{id}/notes", { notes: [] })
+get("/analytics/stats", () => isKaoyan ? {
+  documents: { total: state.documents.length, indexed: state.documents.length, processing: 0, failed: 0, study_zone: state.documents.length, with_questions: state.documents.length },
+  questions: { total: questions.length, answered: state.lhopitalMastered ? 6 : 4, correct: state.lhopitalMastered ? 4 : 1, wrong: 2, unknown: 1, partial: 0, accuracy_rate: state.lhopitalMastered ? 0.67 : 0.25 },
+  document_progress: [{ document_id: docId, document_name: docName, question_total: questions.length,
+    answered_count: state.lhopitalMastered ? 6 : 4, correct_count: state.lhopitalMastered ? 4 : 1, wrong_count: 2, unknown_count: 1, accuracy_rate: state.lhopitalMastered ? 0.67 : 0.25 }],
+  recent_answers: [], recent_sessions: [],
+} : {
   documents: { total: 1, indexed: 1, processing: 0, failed: 0, study_zone: 1, with_questions: 1 },
   questions: { total: 4, answered: 4, correct: 1, wrong: 1, unknown: 1, partial: 1, accuracy_rate: 0.25 },
   document_progress: [{ document_id: docId, document_name: docName, question_total: 4,
     answered_count: 4, correct_count: 1, wrong_count: 1, unknown_count: 1, accuracy_rate: 0.25 }],
   recent_answers: [], recent_sessions: [],
 })
-get("/analytics/tag-stats", { by_tag: [{ tag: "等价关系", question_type: "single_choice", correct_count: 1, wrong_count: 1, unknown_count: 1, total_attempts: 4, accuracy_rate: 0.25 }], by_question_type: [] })
-get("/analytics/activity", { today_active_seconds: 660, total_active_seconds: 4200, today_quiz_seconds: 120, total_quiz_seconds: 880, due_review_count: 3, unorganized_doc_count: 0 })
+get("/analytics/tag-stats", () => isKaoyan ? {
+  by_tag: [
+    { tag: "洛必达法则", question_type: "single_choice", correct_count: state.lhopitalMastered ? 4 : 1, wrong_count: 2, unknown_count: 1, total_attempts: state.lhopitalMastered ? 7 : 4, accuracy_rate: state.lhopitalMastered ? 0.57 : 0.25 },
+    { tag: "微分中值定理", question_type: "single_choice", correct_count: 2, wrong_count: 1, unknown_count: 0, total_attempts: 3, accuracy_rate: 0.67 },
+    { tag: "泰勒公式", question_type: "single_choice", correct_count: 2, wrong_count: 1, unknown_count: 0, total_attempts: 3, accuracy_rate: 0.67 },
+  ], by_question_type: [],
+} : { by_tag: [{ tag: "等价关系", question_type: "single_choice", correct_count: 1, wrong_count: 1, unknown_count: 1, total_attempts: 4, accuracy_rate: 0.25 }], by_question_type: [] })
+get("/analytics/activity", () => isKaoyan ? { today_active_seconds: 1380, total_active_seconds: 28400, today_quiz_seconds: 420, total_quiz_seconds: 9600, due_review_count: state.lhopitalMastered ? 1 : 2, unorganized_doc_count: 0 } : { today_active_seconds: 660, total_active_seconds: 4200, today_quiz_seconds: 120, total_quiz_seconds: 880, due_review_count: 3, unorganized_doc_count: 0 })
 post("/analytics/activity", ok)
-get("/analytics/streak", { active_days: 4, current_streak: 2, best_streak: 2, heatmap: Array.from({ length: 4 }, (_, index) => ({ date: date(-index), seconds: 660 - index * 120 })) })
-get("/achievements", { achievements: [], newly_unlocked: [] })
-get("/reports", { reports: [], total: 0 })
-get("/reports/latest", () => null)
-get("/dashboard/suggestions", { suggestions: [] })
+get("/analytics/streak", () => isKaoyan ? { active_days: 14, current_streak: 14, best_streak: 14, heatmap: Array.from({ length: 14 }, (_, index) => ({ date: date(-index), seconds: 1800 + (index % 4) * 480 })) } : { active_days: 4, current_streak: 2, best_streak: 2, heatmap: Array.from({ length: 4 }, (_, index) => ({ date: date(-index), seconds: 660 - index * 120 })) })
+if (!isKaoyan) {
+  get("/achievements", { achievements: [], newly_unlocked: [] })
+  get("/reports", { reports: [], total: 0 })
+  get("/reports/latest", () => null)
+  get("/dashboard/suggestions", { suggestions: [] })
+}
 const notes = () => [...state.notes.values()]
 const noteList = (rows) => ({ notes: rows, total: rows.length })
 get("/notes/folders", () => ({ folders: [...state.noteFolders].map((name) => ({ name, count: notes().filter((note) => note.folder === name).length })) }))
 post("/notes/folders", ({ body }) => { state.noteFolders.add(body.name); return { name: body.name } })
-get("/notes", ({ query }) => noteList(notes().filter((note) => ["document_id", "note_type", "folder"]
+get("/notes", ({ query }) => noteList(notes().map((n) => isKaoyan && n.document_id ? { ...n, document_name: state.documents.find((d) => d.id === n.document_id)?.name ?? null } : n).filter((note) => ["document_id", "note_type", "folder"]
   .every((key) => !query.has(key) || query.get(key) === note[key])).slice(0, Number(query.get("limit") || 100))))
 function saveNote(body, noteType) {
   const note = { ...body, note_type: noteType, id: nextId("note"), created_at: now, updated_at: now }
@@ -618,6 +850,7 @@ function fixtureGraph(domain, rows, focus) {
     next_nodes: next.visited ? [{ id: next.id, name: next.name, mastery: next.mastery, reason: "先补基础再复测", kind: "prereq" }] : [] }
 }
 function graphs() {
+  if (isKaoyan) return kaoyanGraphs(state, now)
   return [
     fixtureGraph("higher_math", [
       ["极限概念", 0.85, [], 6, 1],
@@ -664,7 +897,7 @@ function tcnSync({ query }) {
     updated_at: now, last_synced_at: empty ? null : now, queued: 0, synced: empty ? 0 : 86,
     skipped_no_node: empty ? 0 : 11, skipped_unsupported_domain: 0, failed: 0,
     session_result: query.has("session_id") ? { status: empty ? "skipped" : "synced", skipped_count: empty ? 4 : 0,
-      updated_nodes: empty ? [] : ["等价关系", "二元关系"].map(name => ({ id: "discrete_math:" + name, name })) } : undefined }
+      updated_nodes: empty ? [] : (isKaoyan ? state.lastSyncedNodes.map((name) => ({ id: "higher_math:" + name, name })) : ["等价关系", "二元关系"].map(name => ({ id: "discrete_math:" + name, name }))) } : undefined }
 }
 get("/plugins/tcn/sync-status", tcnSync)
 post("/plugins/tcn/check", ctx => ({ ...tcnSync(ctx), covered_domains: Object.keys(subjects) }))
@@ -688,6 +921,45 @@ get("/plugins/tcn/graph", ({ query }) => {
     graph.edges = graph.edges.filter(e => ids.has(e.source) && ids.has(e.target))
   }
   return graph
+})
+get("/plugins/tcn/footprint-graph", ({ query }) => {
+  if (state.tcnMode === "no_graph") return fail(404, "完整图谱暂未上线")
+  const domainFilter = (query.get("domain") || "").trim()
+  const includeCross = query.get("include_cross") !== "0" && query.get("include_cross") !== "false"
+  const includeFrontier = query.get("include_frontier") === "1" || query.get("include_frontier") === "true"
+  const allGraphs = graphs()
+  const scopedGraphs = domainFilter ? allGraphs.filter(g => g.domain === domainFilter) : allGraphs
+  if (domainFilter && scopedGraphs.length === 0) return fail(400, "不支持的学科")
+  const nodeMap = new Map()
+  const visitedIds = new Set()
+  const rawInnerEdges = []
+  for (const g of scopedGraphs) {
+    for (const n of g.nodes) {
+      nodeMap.set(n.id, { ...n, domain: g.domain, domain_label: g.domain_label })
+      if (n.visited) visitedIds.add(n.id)
+    }
+    for (const e of g.edges) rawInnerEdges.push({ ...e, kind: "inner", weight: e.weight ?? 1 })
+  }
+  const crossSeeds = [
+    { source: "higher_math:极限概念", target: "discrete_math:集合运算", kind: "cross", weight: 0.85 },
+    { source: "higher_math:函数的连续性", target: "discrete_math:二元关系", kind: "cross", weight: 0.78 },
+    { source: "higher_math:初等函数与性质", target: "linear_algebra:矩阵与初等变换", kind: "cross", weight: 0.82 },
+    { source: "higher_math:导数概念", target: "linear_algebra:线性方程组解的结构", kind: "cross", weight: 0.76 },
+    { source: "higher_math:泰勒公式", target: "linear_algebra:特征值与特征向量", kind: "cross", weight: 0.84 },
+  ]
+  const rawCrossEdges = includeCross && !domainFilter ? crossSeeds : []
+  const includedIds = new Set(visitedIds)
+  if (includeFrontier && visitedIds.size > 0) {
+    for (const e of [...rawInnerEdges, ...rawCrossEdges]) {
+      if (visitedIds.has(e.source) && nodeMap.has(e.target)) includedIds.add(e.target)
+      if (visitedIds.has(e.target) && nodeMap.has(e.source)) includedIds.add(e.source)
+    }
+  }
+  const nodes = [...includedIds].map(id => nodeMap.get(id)).filter(Boolean)
+  const edges = [...rawInnerEdges, ...rawCrossEdges].filter(
+    e => includedIds.has(e.source) && includedIds.has(e.target) && (visitedIds.has(e.source) || visitedIds.has(e.target)),
+  )
+  return { nodes, edges }
 })
 get("/plugins/tcn/node", ({ query }) => state.tcnMode === "no_graph" ? fail(501, "请使用本地证据") :
   detailFor(query.get("node_id")) ?? fail(404, "未找到知识点"))
@@ -728,7 +1000,9 @@ api("PUT", "/system/plugins/tcn", ({ body }) => {
   return pluginStatus()
 })
 api("DELETE", "/system/plugins/tcn", () => fail(400, "核心能力不可卸载，可在设置中暂停"))
-get("/system/plugins/market", { configured: true, plugins: [] })
+if (!isKaoyan) get("/system/plugins/market", { configured: true, plugins: [] })
+if (isKaoyan) registerKaoyanExtraRoutes({ get, post, getState: () => state, now, today, shiftISO, fail, questions })
+
 get("/system/plugins", pluginStatus)
 get(`/system/plugins/${pluginId}/logs`, { plugin_id: pluginId, lines: [] })
 api("PUT", `/system/plugins/${englishWordbookId}`, ({ body }) => { state.englishWordbookEnabled = Boolean(body.enabled); return pluginStatus() })
@@ -818,6 +1092,7 @@ const server = createServer(async (req, res) => {
       const params = Object.fromEntries(names.map((name, index) => [name, decodeURIComponent(match[index + 1])]))
       const result = await handler({ req, res, pathname, query, raw, body, params })
       if (!res.headersSent) send(res, result)
+      if (stateFile && req.method !== "GET" && req.method !== "HEAD") persistState()
       return
     }
     send(res, fail(404, `Unmapped mock route: ${req.method} ${pathname}`))
@@ -827,4 +1102,4 @@ const server = createServer(async (req, res) => {
     else res.end()
   }
 })
-server.listen(port, "127.0.0.1", () => console.log(`Mock preview listening on http://127.0.0.1:${port} (${defaultMode})`))
+server.listen(port, "127.0.0.1", () => console.log(`Mock preview listening on http://127.0.0.1:${port} (scenario=${scenario}, planning=${defaultMode}, today=${today})`))

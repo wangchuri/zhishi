@@ -1,6 +1,7 @@
 """鉴权 API：单账号 status / setup / login / logout / me + zhixu（云端）账号代理。
 
-- `/auth/status|setup|login` 是公开接口（main.py 的中间件白名单）
+- `/auth/status|setup|login|logout` 是公开接口（main.py 的中间件白名单）；
+  logout 幂等，用于清理丢失 Cookie 后的残留会话与云端凭据
 - 其余 `/api/v1/*` 由中间件校验会话，未登录返回 401
 - `/auth/zhixu/*` 是云端账号代理：登录/注册/发验证码/状态。
   **这四个接口也必须在白名单里**（登录页此时还没有本地会话），
@@ -191,29 +192,97 @@ def login(
     return {"ok": True, "username": user.username}
 
 
+def _logout_origin_ok(request: Request) -> bool:
+    """公开的 logout 也要挡跨站强制登出：带 Origin 时必须与 Host 同源。"""
+    if (request.headers.get("sec-fetch-site") or "").strip().lower() == "cross-site":
+        return False
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    host = request.headers.get("host")
+    if not host:
+        return False
+    from urllib.parse import urlparse
+
+    try:
+        return urlparse(origin).netloc == host
+    except ValueError:
+        return False
+
+
+def _delete_all_sessions(db: Session) -> None:
+    from ..models import AuthSession
+
+    db.query(AuthSession).delete(synchronize_session=False)
+    db.commit()
+
+
+def _clear_device_sessions() -> None:
+    """清匿名设备库里的会话：设备级登录态，退出后不能再被旧 Cookie 复用。"""
+    from ..core.database import current_engine, default_engine
+
+    if current_engine() is default_engine():
+        return
+    with Session(bind=default_engine()) as device_db:
+        _delete_all_sessions(device_db)
+
+
 @router.post("/logout")
 def logout(
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
-    auth_service.delete_session(db, request.cookies.get(auth_service.SESSION_COOKIE))
-    # 真正退出：删掉本地所有会话，并清空云端账号凭据、切回匿名库、停止 key 续期线程。
-    try:
-        from ..core.user_context import account_key_for_email
-        from ..models import AuthSession
-        from ..services import zhixu_auth
-        from ..services.gateway_key_refresher import stop_refresher
+    """退出登录（幂等、免鉴权）：无 Cookie/会话失效也能清掉残留状态。
 
+    公开放行是为了打破「库里有未过期会话但浏览器丢了 Cookie」的死锁：
+    此时不登录无法调 logout，而登录又会被账号保护挡成 409。
+    """
+    if not _logout_origin_ok(request):
+        raise HTTPException(status_code=403, detail="跨站请求被拒绝")
+
+    # 1) 删除当前请求会话（没有/已失效也继续往下清）
+    try:
+        auth_service.delete_session(db, request.cookies.get(auth_service.SESSION_COOKIE))
+    except Exception:  # noqa: BLE001
+        logger.warning("退出登录删除当前会话失败", exc_info=True)
+        db.rollback()
+
+    # 2) 真正退出：各清理步骤相互独立，某一步失败不阻断后续清理与切回匿名库。
+    from ..core.database import switch_user
+    from ..core.user_context import account_key_for_email
+    from ..services import zhixu_auth
+    from ..services.gateway_key_refresher import stop_refresher
+
+    try:
         account = zhixu_auth.get_account(db)
-        if account is not None:
+    except Exception:  # noqa: BLE001
+        logger.warning("退出登录读取云端账号失败", exc_info=True)
+        db.rollback()
+        account = None
+    if account is not None:
+        try:
             stop_refresher(account_key_for_email(account.email))
-        db.query(AuthSession).delete(synchronize_session=False)
-        db.commit()
+        except Exception:  # noqa: BLE001
+            logger.warning("退出登录停止网关 Key 续期失败", exc_info=True)
+    try:
+        _delete_all_sessions(db)
+    except Exception:  # noqa: BLE001
+        logger.warning("退出登录清理当前库会话失败", exc_info=True)
+        db.rollback()
+    try:
+        _clear_device_sessions()
+    except Exception:  # noqa: BLE001
+        logger.warning("退出登录清理匿名设备库会话失败", exc_info=True)
+    try:
         zhixu_auth.clear_account(db)
-    except Exception:  # noqa: BLE001 - 清凭据失败也不能把会话留下
+    except Exception:  # noqa: BLE001
         logger.warning("退出登录清理云端凭据失败", exc_info=True)
         db.rollback()
+    try:
+        switch_user(None)
+    except Exception:  # noqa: BLE001
+        logger.warning("退出登录切回匿名库失败", exc_info=True)
     _clear_session_cookie(response)
     return {"ok": True}
 
@@ -330,29 +399,45 @@ async def zhixu_login(
     if not (ticket and captcha_service.consume_login_ticket(ticket, username)):
         _require_human_captcha(body, "login")
 
-    # 单进程当前账号是全局状态：已有其他账号会话时禁止直接登录切库。
-    # 同一账号可重登；换账号必须先退出登录（logout 会清凭据并切回匿名库）。
+    # 单进程当前账号是全局状态：**当前请求**已有其他账号的有效登录态时，
+    # 禁止直接登录切库；同一账号可重登；换账号必须先退出登录。
+    # 不能扫描库里所有未过期会话行：浏览器丢了 Cookie 或残留的旧会话也会被
+    # 当成「正在使用」，导致登不出去也登不进来。
     try:
-        from ..models import AuthSession, AuthUser
+        current_user = getattr(request.state, "user", None)
+        if current_user is None:
+            current_user = auth_service.resolve_session(
+                db, request.cookies.get(auth_service.SESSION_COOKIE)
+            )
+        if current_user is not None:
+            from ..core.database import current_user_key
+            from ..core.user_context import account_key_for_email
 
-        active_usernames = {
-            row[0]
-            for row in (
-                db.query(AuthUser.username)
-                .join(AuthSession, AuthSession.user_id == AuthUser.id)
-                .filter(AuthSession.expires_at > datetime.utcnow())
-                .all()
-            )
-            if row[0]
-        }
-        if active_usernames and username not in active_usernames:
-            raise HTTPException(
-                status_code=409,
-                detail="当前设备已有账号在使用，请先退出登录再切换账号",
-            )
+            target = username.lower()
+            account = zhixu_accounts.get_account(db)
+            active_email = (account.email or "").strip().lower() if account is not None else ""
+            blocked = False
+            if active_email:
+                blocked = active_email != target
+            else:
+                current_key = current_user_key()
+                if current_key is not None:
+                    try:
+                        blocked = account_key_for_email(target) != current_key
+                    except ValueError:
+                        blocked = True
+                else:
+                    # 匿名库里的设备级本地会话：登录其他账号前也要先退出
+                    local_name = (getattr(current_user, "username", "") or "").strip().lower()
+                    blocked = local_name != target
+            if blocked:
+                raise HTTPException(
+                    status_code=409,
+                    detail="当前设备已有账号在使用，请先退出登录再切换账号",
+                )
     except HTTPException:
         raise
-    except Exception:  # noqa: BLE001 - 计数失败时不让登录流程崩
+    except Exception:  # noqa: BLE001 - 检查失败时不让登录流程崩
         logger.warning("检查当前账号会话失败", exc_info=True)
 
     client = _zhixu_client()
@@ -512,7 +597,8 @@ async def _upstream_register_captcha_enabled(client) -> bool:
 async def zhixu_register(body: auth_schemas.ZhixuRegisterIn):
     """注册 zhixu 账号（注册完前端再调 /zhixu/login）。
 
-    本地图形人机验证必须通过；云端 ``register-policy`` 的 provider 凭据继续透传。
+    本地图形人机验证必须通过；云端 ``register-policy`` 已启用 turnstile/image 时只走云端校验，
+    避免同一注册步骤做两次图形验证。
     注册成功返回一次性 ``login_ticket``，供前端自动登录时免二次人机验证。
     """
     client = _zhixu_client()

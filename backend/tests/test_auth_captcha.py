@@ -30,6 +30,9 @@ class _FakeZhixuClient:
     async def issue_gateway_key(self, token, device_id, last_timestamp=""):
         raise RuntimeError("no gateway")
 
+    async def send_verification(self, email):
+        return {"sent": True, "email": email}
+
     async def request(self, method, path, **kwargs):
         return {"ok": True}
 

@@ -1,8 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { hasDedicatedAiStream } from "@/data/nav"
+import type { ChatSkillSelection, PluginChatContext } from "@/lib/api"
 
 export type AiRailSide = "right" | "left"
 export type TinaContextKind = "page" | "document"
+
+export type TinaPromptOptions = {
+  displayText?: string
+  pluginContext?: PluginChatContext
+  skill?: ChatSkillSelection
+  /** 默认 true（立即发送）；设为 false 时仅预填输入框，由用户补充后发送。 */
+  autoSend?: boolean
+}
+
+export type TinaPromptRequest = TinaPromptOptions & { prompt: string }
 
 const AI_RAIL_SIDE_KEY = "zhujian.aiRailSide"
 
@@ -19,7 +30,7 @@ interface UIState {
   tinaContextKind: TinaContextKind
   tinaContextPath: string | null
   setTinaContextPath: (pathname: string) => void
-  tinaPendingPrompt: string | null
+  tinaPendingPrompt: TinaPromptRequest | null
   tinaCameraPending: boolean
   toggleSidebar: () => void
   setSidebarCollapsed: (v: boolean) => void
@@ -31,8 +42,8 @@ interface UIState {
   toggleTina: () => void
   setTinaOpen: (v: boolean) => void
   setTinaContextLabel: (label: string | null, kind?: TinaContextKind) => void
-  openTinaWithPrompt: (prompt: string) => void
-  consumeTinaPrompt: () => string | null
+  openTinaWithPrompt: (prompt: string, options?: TinaPromptOptions) => void
+  consumeTinaPrompt: () => TinaPromptRequest | null
   openTinaCamera: () => void
   consumeTinaCamera: () => boolean
 }
@@ -78,10 +89,10 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const setTinaContextLabel = useCallback((label: string | null, kind: TinaContextKind = "page") => {
     setTinaContext((current) => ({ pathname: current.pathname, label, kind }))
   }, [])
-  const [tinaPendingPrompt, setTinaPendingPrompt] = useState<string | null>(null)
+  const [tinaPendingPrompt, setTinaPendingPrompt] = useState<TinaPromptRequest | null>(null)
   const [tinaCameraPending, setTinaCameraPending] = useState(false)
   const customCountRef = useRef(0)
-  const promptRef = useRef<string | null>(null)
+  const promptRef = useRef<TinaPromptRequest | null>(null)
   const cameraPendingRef = useRef(false)
   const prevWidthRef = useRef(typeof window !== "undefined" ? window.innerWidth : 1280)
 
@@ -96,16 +107,17 @@ export function UIProvider({ children }: { children: ReactNode }) {
 
   const toggleTina = useCallback(() => setTinaOpen((v) => !v), [])
 
-  const openTinaWithPrompt = useCallback((prompt: string) => {
+  const openTinaWithPrompt = useCallback((prompt: string, options: TinaPromptOptions = {}) => {
     const trimmed = prompt.trim()
     if (trimmed) {
-      promptRef.current = trimmed
-      setTinaPendingPrompt(trimmed)
+      const request = { prompt: trimmed, ...options }
+      promptRef.current = request
+      setTinaPendingPrompt(request)
     }
     setTinaOpen(true)
   }, [])
 
-  const consumeTinaPrompt = useCallback(() => {
+  const consumeTinaPrompt = useCallback((): TinaPromptRequest | null => {
     const next = promptRef.current
     promptRef.current = null
     setTinaPendingPrompt(null)

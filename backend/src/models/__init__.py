@@ -29,6 +29,12 @@ from .tracking import (
 )
 from .chat import ChatMessage, ChatSession, CompanionMessage, CompanionSession
 from .goal import DailyTask, Goal, UserProfile
+from .planning import (
+    PlanningIdempotencyKey,
+    PlanningPreferences,
+    PlanningPreview,
+    PlanningReminder,
+)
 from .auth import AuthSession, AuthUser, ZhixuAccount
 from .plugin import PluginData, PluginDataOutbox
 from .sync import SyncOutbox, SyncState
@@ -70,6 +76,10 @@ __all__ = [
     "Goal",
     "DailyTask",
     "UserProfile",
+    "PlanningPreferences",
+    "PlanningPreview",
+    "PlanningIdempotencyKey",
+    "PlanningReminder",
     "AuthUser",
     "AuthSession",
     "ZhixuAccount",

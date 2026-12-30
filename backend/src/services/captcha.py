@@ -253,7 +253,7 @@ def _issue_puzzle() -> tuple[dict[str, str], list[dict[str, Any]], str]:
 
 def issue_challenge(scene: str = "login") -> dict:
     scene_value = str(scene or "login").strip().lower()
-    if scene_value not in ("login", "register"):
+    if scene_value not in ("login", "register", "send_code"):
         scene_value = "login"
 
     meta, tiles, answer = _issue_puzzle()

@@ -16,7 +16,7 @@ interface Tile {
 }
 
 interface Props {
-  scene: "login" | "register"
+  scene: "login" | "register" | "send_code"
   onChange: (value: HumanCaptchaValue) => void
   /** 递增即换一组新题（提交失败后旧题已作废） */
   resetKey?: number

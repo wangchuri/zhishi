@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from "react"
 import { useNavigate, useLocation } from "react-router-dom"
-import { Folder, Loader2, NotebookPen, Plus, StickyNote } from "lucide-react"
+import { Folder, NotebookPen, Plus, StickyNote } from "lucide-react"
 import { AppShell } from "@/components/layout/AppShell"
 import { PageHeader } from "@/components/blocks/PageHeader"
 import { Button } from "@/components/ui/button"
 import { EmptyState } from "@/components/ui/empty-state"
 import { SearchInput } from "@/components/ui/search-input"
 import { SegmentedTabs } from "@/components/ui/segmented-tabs"
+import { Skeleton } from "@/components/ui/skeleton"
 import { notesApi, type NoteFolder, type NoteItem } from "@/lib/api"
+import { getPageCache, setPageCache } from "@/lib/pageCache"
 import { onPageSynced, usePageSync } from "@/hooks/usePageSync"
 import { NoteCard } from "@/components/blocks/NoteCard"
 import { TipDeck } from "@/features/notes/TipDeck"
@@ -95,16 +97,25 @@ function FolderTab({
   )
 }
 
+type NotesHubCache = {
+  notes: NoteItem[]
+  tips: NoteItem[]
+  folders: NoteFolder[]
+}
+
+const NOTES_CACHE_KEY = "notes:hub"
+
 export function NotesPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const [notes, setNotes] = useState<NoteItem[]>([])
-  const [tips, setTips] = useState<NoteItem[]>([])
-  const [loading, setLoading] = useState(true)
+  const cached = getPageCache<NotesHubCache>(NOTES_CACHE_KEY)
+  const [notes, setNotes] = useState<NoteItem[]>(cached?.notes ?? [])
+  const [tips, setTips] = useState<NoteItem[]>(cached?.tips ?? [])
+  const [loading, setLoading] = useState(!cached)
   const [query, setQuery] = useState("")
   const [expanded, setExpanded] = useState(true)
   const [tagFilter, setTagFilter] = useState<string[]>([])
-  const [folders, setFolders] = useState<NoteFolder[]>([])
+  const [folders, setFolders] = useState<NoteFolder[]>(cached?.folders ?? [])
   const [activeFolder, setActiveFolder] = useState("全部")
   const tab = location.hash === "#tips" ? "tips" : "notes"
 
@@ -115,11 +126,28 @@ export function NotesPage() {
       notesApi.listFolders(),
     ]).then(([all, folderRes]) => {
       if (cancelled) return
-      const items = all.status === "fulfilled" ? all.value.notes || [] : []
-      setTips(items.filter((n) => n.note_type === "tip"))
-      setNotes(items.filter((n) => n.note_type !== "tip"))
-      if (folderRes.status === "fulfilled") {
-        setFolders((folderRes.value.folders || []).filter((f) => f.name !== "tip"))
+      if (all.status === "fulfilled") {
+        const items = all.value.notes || []
+        const nextTips = items.filter((n) => n.note_type === "tip")
+        const nextNotes = items.filter((n) => n.note_type !== "tip")
+        setTips(nextTips)
+        setNotes(nextNotes)
+        const nextFolders = folderRes.status === "fulfilled"
+          ? (folderRes.value.folders || []).filter((f) => f.name !== "tip")
+          : (getPageCache<NotesHubCache>(NOTES_CACHE_KEY)?.folders ?? [])
+        if (folderRes.status === "fulfilled") {
+          setFolders(nextFolders)
+        }
+        setPageCache<NotesHubCache>(NOTES_CACHE_KEY, {
+          notes: nextNotes,
+          tips: nextTips,
+          folders: nextFolders,
+        })
+      } else if (folderRes.status === "fulfilled") {
+        const nextFolders = (folderRes.value.folders || []).filter((f) => f.name !== "tip")
+        setFolders(nextFolders)
+        const prev = getPageCache<NotesHubCache>(NOTES_CACHE_KEY)
+        if (prev) setPageCache<NotesHubCache>(NOTES_CACHE_KEY, { ...prev, folders: nextFolders })
       }
     }).finally(() => {
       if (!cancelled) setLoading(false)
@@ -216,12 +244,35 @@ export function NotesPage() {
       </div>
 
       {loading ? (
-        <div className="flex items-center justify-center py-16 text-ink-disabled gap-2">
-          <Loader2 className="w-5 h-5 animate-spin" />
-          <span>加载中…</span>
+        <div className="space-y-4" aria-busy="true" aria-label="正在加载笔记">
+          <Skeleton className="h-9 w-full md:w-[260px] rounded-full" />
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-[200px_minmax(0,1fr)]">
+            <div className="hidden space-y-2 md:block">
+              <Skeleton className="h-9 w-full rounded-[10px]" />
+              <Skeleton className="h-9 w-full rounded-[10px]" />
+              <Skeleton className="h-9 w-4/5 rounded-[10px]" />
+            </div>
+            <div className="divide-y divide-line-light border-t border-line-light">
+              <div className="space-y-2 py-4">
+                <Skeleton className="h-5 w-2/5 rounded" />
+                <Skeleton className="h-4 w-4/5 rounded" />
+                <Skeleton className="h-3.5 w-28 rounded" />
+              </div>
+              <div className="space-y-2 py-4">
+                <Skeleton className="h-5 w-1/3 rounded" />
+                <Skeleton className="h-4 w-3/4 rounded" />
+                <Skeleton className="h-3.5 w-24 rounded" />
+              </div>
+              <div className="space-y-2 py-4">
+                <Skeleton className="h-5 w-1/2 rounded" />
+                <Skeleton className="h-4 w-2/3 rounded" />
+                <Skeleton className="h-3.5 w-32 rounded" />
+              </div>
+            </div>
+          </div>
         </div>
       ) : tab === "tips" ? (
-        <section>
+        <section className="animate-content-reveal">
           {tips.length > 0 && tipTags.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 mb-4">
               <button

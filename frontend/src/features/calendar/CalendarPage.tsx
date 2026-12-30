@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { type CSSProperties, type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { addMonths, endOfMonth, format, parseISO, startOfMonth } from "date-fns"
 import { ChevronLeft, ChevronRight } from "lucide-react"
 import { Link, useSearchParams } from "react-router-dom"
@@ -8,6 +8,7 @@ import { AppShell } from "@/components/layout/AppShell"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Progress } from "@/components/ui/progress"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useUI } from "@/context/UIContext"
 import { DailyTaskRow, GroupedTaskHistory, resolveTaskRoute } from "@/features/tasks/TasksPage"
 import { useTaskHistory } from "@/features/tasks/useTaskHistory"
@@ -74,11 +75,13 @@ function DeferredOut({ traces, jump, today }: { traces: PlanningTrace[]; jump: (
 function PaceDiagnosis({ plan }: { plan: StudySchedule }) {
   const { pace, preferences } = plan
   if (!pace) return null
-  return <section aria-label="学习节奏" className="space-y-1 border-t border-line-light py-3 text-[13px] leading-relaxed text-ink-soft">
-    {pace.days_remaining != null && <p className="font-medium text-ink">距目标还有 {pace.days_remaining} 天</p>}
-    {pace.required_daily_minutes != null && <p className="tabular-nums">每天约需 {pace.required_daily_minutes} 分钟{preferences && ` · 当前设为 ${preferences.daily_minutes} 分钟`}</p>}
+  return <section aria-label="学习节奏" className="mt-4 space-y-1.5 rounded-lg bg-surface-soft/75 px-3.5 py-3 text-[12.5px] leading-relaxed text-ink-soft">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+      {pace.days_remaining != null && <p className="text-[13px] font-semibold text-ink">距目标还有 {pace.days_remaining} 天</p>}
+      {pace.required_daily_minutes != null && <p className="text-[12px] tabular-nums text-sea">每天约需 {pace.required_daily_minutes} 分钟{preferences && ` · 当前设为 ${preferences.daily_minutes} 分钟`}</p>}
+    </div>
     {pace.summary && <p>{pace.summary}</p>}
-    {pace.has_warning && <p>这段时间稍紧，可以先抓高频薄弱点、每天多留 15 分钟，或把阶段日期往后挪一点。</p>}
+    {pace.has_warning && <p className="text-ink-soft/90">这段时间稍紧，可以先抓高频薄弱点、每天多留 15 分钟，或把阶段日期往后挪一点。</p>}
   </section>
 }
 
@@ -88,19 +91,32 @@ function DateGrid({ from, to, month, today, selected, days, fallback, onSelect }
 }) {
   const dates: string[] = []
   for (let date = from; date <= to; date = shift(date, 1)) dates.push(date)
-  return <div className="study-date-grid border-y border-line-light py-2" aria-label="按日期查看学习安排">
-    {weekdays.map((name) => <div key={name} className="study-date-weekday py-2 text-center text-[12px] text-ink-soft">{name}</div>)}
+  return <div className="study-date-grid border-t border-line-light pt-2.5 pb-1" aria-label="按日期查看学习安排">
+    {weekdays.map((name) => <div key={name} className="study-date-weekday pb-1.5 text-center text-[11.5px] font-medium text-ink-disabled">{name}</div>)}
     {dates.map((date) => {
       const day = days.find((item) => item.date === date)
       const markers = dayMarkers(day, date <= today ? dayTasks(fallback, date) : [])
-      return <button type="button" key={date} aria-label={date} aria-current={date === today ? "date" : undefined} aria-pressed={date === selected}
+      const isToday = date === today
+      const isSelected = date === selected
+      const outsideMonth = Boolean(month && date.slice(0, 7) !== month.slice(0, 7))
+      return <button type="button" key={date} aria-label={date} aria-current={isToday ? "date" : undefined} aria-pressed={isSelected}
         aria-description={markerDescription(markers)} onClick={() => onSelect(date)}
-        className={cn("flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-sm py-0.5 text-[13px] tabular-nums transition-[background-color,color,transform] [transition-duration:var(--dur-press)] ease-out-snappy hover:bg-hover-soft active:scale-[0.97] motion-reduce:active:scale-100 focus-ring",
-          month && date.slice(0, 7) !== month.slice(0, 7) && "text-ink-disabled", date === selected && "bg-sea-subtle font-medium text-sea")}>
-        <span className="study-date-compact-weekday text-[11px]">周{weekdays[(parseISO(date).getDay() + 6) % 7]}</span>
-        <span className={cn("inline-flex min-w-6 justify-center rounded-full", date === today && "ring-1 ring-inset ring-sea")}>{Number(date.slice(-2))}</span>
+        className={cn(
+          "flex min-h-[54px] flex-col items-center justify-center gap-1 rounded-[10px] px-1 py-1.5 text-[13px] tabular-nums transition-[background-color,color,transform] [transition-duration:var(--dur-press)] ease-out-snappy hover:bg-hover-soft active:scale-[0.97] motion-reduce:active:scale-100 focus-ring",
+          outsideMonth && "text-ink-disabled/65",
+          isSelected && "bg-sea-subtle text-sea ring-1 ring-inset ring-sea/25",
+        )}>
+        <span className="study-date-compact-weekday text-[10.5px] text-ink-disabled">周{weekdays[(parseISO(date).getDay() + 6) % 7]}</span>
+        <span className={cn(
+          "inline-flex size-6 items-center justify-center rounded-full text-[13px] leading-none",
+          isToday ? "bg-sea font-semibold text-action-foreground" : isSelected ? "font-semibold text-sea" : outsideMonth ? "font-normal text-ink-disabled/75" : "font-medium text-ink",
+        )}>
+          {Number(date.slice(-2))}
+        </span>
         <DayMarkers markers={markers} />
-        <span className="h-3.5 text-[11px] leading-[14px] text-ink-soft">{markers.role === "休息" ? "休" : markers.role}</span>
+        <span className={cn("h-3.5 text-[10px] leading-[14px]", markers.role === "缓冲" ? "text-sea/80" : "text-ink-disabled")}>
+          {markers.role === "休息" ? "休" : markers.role}
+        </span>
       </button>
     })}
   </div>
@@ -115,6 +131,27 @@ const viewModes = { day: "日", week: "周", month: "月" } as const
 type CalendarMode = keyof typeof viewModes
 const dateParam = z.iso.date()
 
+const ASIDE_WIDTH_KEY = "zhujian.calendar.asideWidth"
+const DEFAULT_ASIDE_WIDTH = 460
+const MIN_ASIDE_WIDTH = 360
+const MAX_ASIDE_WIDTH = 640
+const MIN_DETAIL_WIDTH = 340
+
+function readStoredAsideWidth(): number {
+  try {
+    const raw = window.localStorage.getItem(ASIDE_WIDTH_KEY)
+    const parsed = raw ? Number(raw) : NaN
+    if (Number.isFinite(parsed)) return Math.min(MAX_ASIDE_WIDTH, Math.max(MIN_ASIDE_WIDTH, Math.round(parsed)))
+  } catch { /* ignore storage errors */ }
+  return DEFAULT_ASIDE_WIDTH
+}
+
+function saveAsideWidth(width: number) {
+  try {
+    window.localStorage.setItem(ASIDE_WIDTH_KEY, String(Math.round(width)))
+  } catch { /* ignore storage errors */ }
+}
+
 type CalendarDialog = { kind: "preferences" } | { kind: "reschedule"; scope: { from: string; to: string; expected_version: number } }
 
 // Design template C: a continuous work surface divided by one hairline.
@@ -124,6 +161,10 @@ function CalendarWorkspace({ account, api }: ReturnType<typeof usePlanningIdenti
   const [mode, setMode] = useState<CalendarMode>("month")
   const [showHistory, setShowHistory] = useState(false)
   const [knownToday, setKnownToday] = useState(taskDayISO)
+  const [asideWidth, setAsideWidth] = useState(readStoredAsideWidth)
+  const [draggingSplit, setDraggingSplit] = useState(false)
+  const layoutRef = useRef<HTMLDivElement>(null)
+  const dragState = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(null)
   const [dialog, setDialog] = useState<{ content: CalendarDialog; open: boolean; run: number; opener: HTMLElement }>()
   const [optimisticLock, setOptimisticLock] = useState<{ id: string; locked: boolean }>()
   const lockPending = useRef(false)
@@ -142,8 +183,44 @@ function CalendarWorkspace({ account, api }: ReturnType<typeof usePlanningIdenti
   const gridFrom = mode === "month" ? monday(month) : mode === "week" ? monday(anchor) : anchor
   const gridTo = mode === "month" ? shift(monday(iso(endOfMonth(parseISO(month)))), 6) : mode === "week" ? shift(gridFrom, 6) : anchor
   const schedule = useSchedule(api, gridFrom, gridTo)
-  if (schedule.today !== knownToday) setKnownToday(schedule.today)
+  useEffect(() => {
+    if (schedule.today !== knownToday) setKnownToday(schedule.today)
+  }, [schedule.today, knownToday])
   const { plan, today } = schedule
+  // 首次存在目标且未来 7 天仍有空白学习日时，后端会在后台单飞生成排程；
+  // 这里做轻量有界自动重拉（3s / 8s），避免用户必须手动刷新才能看到刚生成的未来计划。
+  const recheckCount = useRef(0)
+  const recheckGoalId = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const goalId = plan?.goal?.id
+    if (goalId !== recheckGoalId.current) {
+      recheckGoalId.current = goalId
+      recheckCount.current = 0
+    }
+    if (!plan || !goalId || schedule.loading || schedule.unavailable || recheckCount.current >= 2) return
+    const end = shift(today, 7)
+    const hasEmptyFutureStudyDay = plan.days.some(
+      (item) =>
+        item.date > today &&
+        item.date <= end &&
+        item.day_role !== "rest" &&
+        item.day_role !== "blocked" &&
+        (item.budget_minutes ?? 0) > 0 &&
+        item.tasks.length === 0 &&
+        item.deferred_out_traces.length === 0,
+    )
+    if (!hasEmptyFutureStudyDay) {
+      recheckCount.current = 0
+      return
+    }
+    const delay = recheckCount.current === 0 ? 3_000 : 8_000
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState !== "visible" || !current()) return
+      recheckCount.current += 1
+      schedule.reload()
+    }, delay)
+    return () => window.clearTimeout(timer)
+  }, [plan, today, schedule.loading, schedule.unavailable, schedule.reload])
   const selected = selection ?? today
   const { animateSelection, dayMotionClass } = useDayMotion(selected)
   const setSelection = (date: string) => {
@@ -222,30 +299,106 @@ function CalendarWorkspace({ account, api }: ReturnType<typeof usePlanningIdenti
     ].filter(Boolean).join("\n"))
   }
 
+  function clampAsideWidth(width: number) {
+    const containerWidth = layoutRef.current?.clientWidth ?? 0
+    const dynamicMax = containerWidth > 0 ? Math.max(MIN_ASIDE_WIDTH, Math.min(MAX_ASIDE_WIDTH, containerWidth - MIN_DETAIL_WIDTH)) : MAX_ASIDE_WIDTH
+    return Math.round(Math.min(dynamicMax, Math.max(MIN_ASIDE_WIDTH, width)))
+  }
+
+  function startSplitDrag(event: PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    dragState.current = { startX: event.clientX, startWidth: asideWidth, pointerId: event.pointerId }
+    setDraggingSplit(true)
+  }
+
+  function moveSplitDrag(event: PointerEvent<HTMLDivElement>) {
+    const active = dragState.current
+    if (!active || active.pointerId !== event.pointerId) return
+    setAsideWidth(clampAsideWidth(active.startWidth + (event.clientX - active.startX)))
+  }
+
+  function endSplitDrag(event: PointerEvent<HTMLDivElement>) {
+    const active = dragState.current
+    if (!active || active.pointerId !== event.pointerId) return
+    const finalWidth = clampAsideWidth(active.startWidth + (event.clientX - active.startX))
+    dragState.current = null
+    setDraggingSplit(false)
+    setAsideWidth(finalWidth)
+    saveAsideWidth(finalWidth)
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+
+  function handleSplitKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    let next: number | null = null
+    if (event.key === "ArrowLeft") next = clampAsideWidth(asideWidth - 16)
+    else if (event.key === "ArrowRight") next = clampAsideWidth(asideWidth + 16)
+    else if (event.key === "Home") next = MIN_ASIDE_WIDTH
+    else if (event.key === "End") next = clampAsideWidth(MAX_ASIDE_WIDTH)
+    else if (event.key === "Enter" || event.key === "0") next = clampAsideWidth(DEFAULT_ASIDE_WIDTH)
+    if (next == null) return
+    event.preventDefault()
+    setAsideWidth(next)
+    saveAsideWidth(next)
+  }
+
   return <AppShell noPadding maxWidth={null} mobileSurface="paper">
-    <div className="study-calendar h-full max-lg:[&_button]:min-h-11 max-lg:[&_button]:min-w-11">
-      <div className="study-calendar-layout ios-scroll overscroll-contain">
-        <aside className="study-date-selector min-w-0 border-line-light px-3 py-4 sm:px-5" aria-label="学习日历">
+    <div className={cn("study-calendar h-full max-lg:[&_button]:min-h-11 max-lg:[&_button]:min-w-11", draggingSplit && "select-none")}>
+      <div
+        ref={layoutRef}
+        className="study-calendar-layout ios-scroll overscroll-contain"
+        style={{ "--calendar-aside-width": `${asideWidth}px` } as CSSProperties}
+      >
+        <aside className="study-date-selector min-w-0 border-line-light px-4 py-4 sm:px-5" aria-label="学习日历">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <CalendarSwitch calendar />
             {plan && <Button variant="ghost" size="sm" onClick={(event) => showDialog({ kind: "preferences" }, event.currentTarget)}>排期偏好设置</Button>}
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <div role="group" aria-label="日历显示范围" className="flex gap-1">
-              {(Object.keys(viewModes) as CalendarMode[]).map((value) => <Button key={value} size="sm"
-                variant={mode === value ? "soft" : "ghost"} aria-pressed={mode === value} onClick={() => setMode(value)}>{viewModes[value]}</Button>)}
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-0.5">
+              <Button variant="ghost" size="icon-sm" className="max-lg:size-11" aria-label={"上" + unit} onClick={() => move(-1)}><ChevronLeft /></Button>
+              <h1 ref={heading} tabIndex={-1} className="min-w-[88px] text-center text-[15px] font-semibold tracking-[-0.015em] tabular-nums text-ink">{rangeLabel}</h1>
+              <Button variant="ghost" size="icon-sm" className="max-lg:size-11" aria-label={"下" + unit} onClick={() => move(1)}><ChevronRight /></Button>
             </div>
-            <Button variant="ghost" size="sm" onClick={() => setSelection(today)}>今天</Button>
-          </div>
-          <div className="flex items-center justify-between gap-1 py-1.5">
-            <Button variant="ghost" size="icon-sm" className="max-lg:size-11" aria-label={"上" + unit} onClick={() => move(-1)}><ChevronLeft /></Button>
-            <h1 ref={heading} tabIndex={-1} className="text-center text-[16px] font-semibold tabular-nums">{rangeLabel}</h1>
-            <Button variant="ghost" size="icon-sm" className="max-lg:size-11" aria-label={"下" + unit} onClick={() => move(1)}><ChevronRight /></Button>
+            <div className="flex items-center gap-1.5">
+              <Button variant="ghost" size="sm" onClick={() => setSelection(today)}>今天</Button>
+              <div role="group" aria-label="日历显示范围" className="inline-flex items-center gap-0.5 rounded-lg bg-surface-soft p-0.5">
+                {(Object.keys(viewModes) as CalendarMode[]).map((value) => <Button key={value} size="sm"
+                  variant={mode === value ? "soft" : "ghost"}
+                  className={cn("h-7 px-2.5 text-[12.5px]", mode === value && "bg-surface text-ink")}
+                  aria-pressed={mode === value} onClick={() => setMode(value)}>{viewModes[value]}</Button>)}
+              </div>
+            </div>
           </div>
           {mode !== "day" && <DateGrid from={gridFrom} to={gridTo} month={mode === "month" ? month : undefined}
             today={today} selected={selected} days={planDays} fallback={legacyTasks} onSelect={setSelection} />}
           {plan && <PaceDiagnosis plan={plan} />}
         </aside>
+        <div
+          role="separator"
+          tabIndex={0}
+          aria-orientation="vertical"
+          aria-label="调整日历与任务栏宽度"
+          aria-valuemin={MIN_ASIDE_WIDTH}
+          aria-valuemax={MAX_ASIDE_WIDTH}
+          aria-valuenow={asideWidth}
+          data-dragging={draggingSplit ? "true" : undefined}
+          title="拖动调整宽度，双击恢复默认"
+          className="study-calendar-resizer"
+          onPointerDown={startSplitDrag}
+          onPointerMove={moveSplitDrag}
+          onPointerUp={endSplitDrag}
+          onPointerCancel={endSplitDrag}
+          onDoubleClick={() => {
+            const reset = clampAsideWidth(DEFAULT_ASIDE_WIDTH)
+            setAsideWidth(reset)
+            saveAsideWidth(reset)
+          }}
+          onKeyDown={handleSplitKeyDown}
+        />
         <section aria-label="当天学习任务" className="min-w-0 px-4 pt-4 pb-[calc(112px+env(safe-area-inset-bottom))] sm:px-6 md:pb-8 lg:px-8">
           <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b border-line-light pb-4">
             <div>
@@ -287,7 +440,13 @@ function CalendarWorkspace({ account, api }: ReturnType<typeof usePlanningIdenti
                   onLock={() => void lock(task)} onRestore={() => void history.restore(asDailyTask(task))} />)}
                 {fallbackTasks.map((task) => <li key={task.id}><DailyTaskRow task={task} restoringId={history.restoringId} onRestore={(item) => void history.restore(item)} /></li>)}
               </ul> : !day?.deferred_out_traces.length && <div className="py-8 text-[13.5px] leading-relaxed text-ink-soft">
-                {schedule.loading ? <p role="status">正在读取学习安排…</p> : selected <= today ? <p>{history.loading ? "正在读取任务记录…" : history.historyFailed ? "任务记录暂时没取到，可以稍后再来看看。" : "这一天没有学习任务。"}</p> : <>
+                {schedule.loading ? (
+                  <div className="space-y-3 py-1" role="status" aria-label="正在读取学习安排">
+                    <Skeleton className="h-[52px] w-full rounded-xl" />
+                    <Skeleton className="h-[52px] w-full rounded-xl" />
+                    <Skeleton className="h-[52px] w-full rounded-xl" />
+                  </div>
+                ) : selected <= today ? <p>{history.loading ? "正在读取任务记录…" : history.historyFailed ? "任务记录暂时没取到，可以稍后再来看看。" : "这一天没有学习任务。"}</p> : <>
                   <p className="font-medium text-ink">还没有排好学习计划</p>
                   {schedule.unavailable && <p className="mt-1">动态排期服务上线后，我会按你的目标和每天可用时间，帮你把复习与缓冲节奏稳稳排好</p>}
                 </>}

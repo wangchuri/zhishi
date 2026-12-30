@@ -61,7 +61,7 @@ class ZhixuRegisterIn(BaseModel):
     captcha_token: str | None = Field(default=None, max_length=4096)
     captcha_id: str | None = Field(default=None, max_length=128)
     captcha_answer: str | None = Field(default=None, max_length=32)
-    # 本地人机验证（始终要求；字段名与云端 captcha_* 区分，避免互相覆盖）
+    # 本地人机验证（云端未开验证时要求；字段名与云端 captcha_* 区分，避免互相覆盖）
     human_captcha_id: str | None = Field(default=None, max_length=128)
     human_captcha_answer: str | None = Field(default=None, max_length=32)
 

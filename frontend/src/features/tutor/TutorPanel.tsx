@@ -92,6 +92,8 @@ function TutorMessageBody({
 
 export interface TutorPanelHandle {
   sendMessage: (text: string) => void
+  /** 预填输入框但不自动发送（用于划选文本问 Tina）。 */
+  prefill: (text: string) => void
 }
 
 interface TutorPanelProps {
@@ -264,6 +266,11 @@ export const TutorPanel = forwardRef<TutorPanelHandle, TutorPanelProps>(function
       }
       void sendText(trimmed)
     },
+    prefill: (text: string) => {
+      const trimmed = text.trim()
+      if (!trimmed) return
+      setInput((prev) => (prev.trim() ? `${prev.trim()}\n\n${trimmed}` : trimmed))
+    },
   }), [loading, sendText])
 
   const handleSend = () => {
@@ -323,9 +330,9 @@ export const TutorPanel = forwardRef<TutorPanelHandle, TutorPanelProps>(function
               )}
             >
               {m.role === "user" ? (
-                <div className="max-w-[88%] border-l border-line-light pl-3.5 text-[13.5px] text-ink">
+                <div className="max-w-[88%] rounded-[16px] rounded-br-[5px] bg-action px-3.5 py-2.5 text-[13.5px] leading-relaxed text-action-foreground [&_.prose]:text-action-foreground [&_p]:text-action-foreground [&_strong]:text-action-foreground [&_li]:text-action-foreground">
                   {m.attachments && m.attachments.length > 0 && (
-                    <MessageImages ids={m.attachments} className="mb-2" />
+                    <MessageImages ids={m.attachments} className="mb-2 justify-end" />
                   )}
                   <TutorMessageBody
                     content={m.content}
