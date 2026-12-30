@@ -94,9 +94,99 @@ def parse_text_bytes(content: bytes, ext: str) -> str:
     return text
 
 
+def _docx_paragraph_text(p) -> str:
+    """Extract text runs from a w:p element using only stdlib ElementTree."""
+    parts: list[str] = []
+    for run in p.iter():
+        tag = (run.tag or "").rsplit("}", 1)[-1]
+        if tag == "t" and run.text:
+            parts.append(run.text)
+        elif tag == "tab":
+            parts.append("\t")
+        elif tag in ("br", "cr"):
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def _parse_docx_stdlib(content: bytes) -> str:
+    """iOS DOCX 文本降级：用 zipfile + ElementTree 读 word/document.xml。
+
+    不依赖 lxml/python-docx；保留段落、Heading 1-3、Title 和简单表格文本，
+    不保留图片、复杂样式、页眉页脚等完整排版。Android/桌面仍走 python-docx。
+    """
+    import xml.etree.ElementTree as ET
+
+    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            xml_bytes = zf.read("word/document.xml")
+    except KeyError as exc:
+        raise AppError("DOCX 中缺少 word/document.xml", status_code=400, code="BAD_DOCX") from exc
+    root = ET.fromstring(xml_bytes)
+    body = root.find(w + "body")
+    if body is None:
+        return ""
+    lines: list[str] = []
+    for child in list(body):
+        tag = (child.tag or "").rsplit("}", 1)[-1]
+        if tag == "p":
+            text = _docx_paragraph_text(child)
+            if not text:
+                continue
+            style = ""
+            ppr = child.find(w + "pPr")
+            if ppr is not None:
+                pstyle = ppr.find(w + "pStyle")
+                if pstyle is not None:
+                    style = (pstyle.get(w + "val") or "").lower()
+            if style == "title" or style in ("heading1", "heading 1"):
+                lines.append(f"# {text}")
+            elif style in ("heading2", "heading 2"):
+                lines.append(f"## {text}")
+            elif style in ("heading3", "heading 3"):
+                lines.append(f"### {text}")
+            else:
+                lines.append(text)
+        elif tag == "tbl":
+            rows: list[list[str]] = []
+            for tr in child.findall(w + "tr"):
+                cells: list[str] = []
+                for tc in tr.findall(w + "tc"):
+                    cell_text = " ".join(
+                        x for x in (_docx_paragraph_text(p) for p in tc.findall(w + "p")) if x
+                    )
+                    cells.append(cell_text)
+                if cells:
+                    rows.append(cells)
+            table_lines: list[str] = []
+            for ri, row in enumerate(rows):
+                table_lines.append("| " + " | ".join(row) + " |")
+                if ri == 0:
+                    table_lines.append("| " + " | ".join("---" for _ in row) + " |")
+            if table_lines:
+                lines.append("\n".join(table_lines))
+    return "\n\n".join(lines)
+
+
 def parse_docx_bytes(content: bytes) -> str:
     """解析 docx → markdown（段落 + 表格）。"""
-    from docx import Document
+    from ..core.paths import is_ios
+
+    if is_ios():
+        try:
+            from docx import Document
+        except Exception as exc:  # noqa: BLE001 - 缺 lxml/python-docx 时保留 stdlib 降级
+            logger.warning(
+                "iOS DOCX：lxml/python-docx 不可用（%s: %s），退回 stdlib 提取段落/表格文本"
+                "（标题样式与图片降级，不保留完整排版）",
+                type(exc).__name__, exc,
+            )
+            print("[ios-docx] lxml/python-docx unavailable; using stdlib fallback", flush=True)
+            return _parse_docx_stdlib(content)
+        logger.info("iOS DOCX：使用打包的 lxml + python-docx 解析")
+        print("[ios-docx] using bundled lxml + python-docx", flush=True)
+    else:
+        from docx import Document
 
     doc = Document(io.BytesIO(content))
     lines: list[str] = []
@@ -112,6 +202,21 @@ def parse_docx_bytes(content: bytes) -> str:
                 lines.append(f"### {text}")
             else:
                 lines.append(text)
+    # 表格：python-docx 路径补上表格文本（与 iOS stdlib fallback 一致）；不提取图片。
+    for table in doc.tables:
+        rows: list[list[str]] = []
+        for row in table.rows:
+            cells = [" ".join(cell.text.split()) for cell in row.cells]
+            if any(cells):
+                rows.append(cells)
+        if not rows:
+            continue
+        table_lines: list[str] = []
+        for ri, row in enumerate(rows):
+            table_lines.append("| " + " | ".join(row) + " |")
+            if ri == 0:
+                table_lines.append("| " + " | ".join("---" for _ in row) + " |")
+        lines.append("\n".join(table_lines))
     return "\n\n".join(lines)
 
 
@@ -123,9 +228,9 @@ def parse_pdf_text(content: bytes) -> tuple[str, list[str]]:
     Android 上没有 PyMuPDF（C 扩展装不了），走 pdfminer.six（纯 Python，
     慢 3~5 倍但能力够用：逐页文本提取）。
     """
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
-    if is_android():
+    if is_android() or is_ios():
         return _parse_pdf_text_pdfminer(content)
 
     import fitz  # PyMuPDF
@@ -166,9 +271,9 @@ def _parse_pdf_text_pdfminer(content: bytes) -> tuple[str, list[str]]:
 
 def is_pdf_scanned(content: bytes) -> bool:
     """判定 PDF 是否扫描件（无可提取文本层）。"""
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
-    if is_android():
+    if is_android() or is_ios():
         # 复用上面的 pdfminer 提取，统计非空白字符数
         try:
             text, _pages = _parse_pdf_text_pdfminer(content)
@@ -320,10 +425,10 @@ def _detect_needs_mineru(doc) -> tuple[bool, str]:
 
 def inspect_pdf(content: bytes) -> PdfInspection:
     """一次开文档：文本、是否扫描、是否需要走 MinerU（含原因）。"""
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
-    if is_android():
-        # Android：pdfminer 只做文本提取，不检测矢量图形/公式（那需要 PyMuPDF 的
+    if is_android() or is_ios():
+        # Android / iOS：pdfminer 只做文本提取，不检测矢量图形/公式（那需要 PyMuPDF 的
         # page.get_drawings()）。但「图多字少」只看逐页字数，这里能算 —— 而且
         # 现在有 zhixu 的 ``POST /v1/ocr`` 转发，平板不需要本地装 MinerU 也能 OCR。
         text, pages = _parse_pdf_text_pdfminer(content)
@@ -353,6 +458,172 @@ def inspect_pdf(content: bytes) -> PdfInspection:
     return PdfInspection(combined, pages, is_scanned, needs, reason, sparse, sparse_reason)
 
 
+def _png_chunk(tag: bytes, payload: bytes) -> bytes:
+    import struct
+    import zlib
+
+    return (
+        struct.pack(">I", len(payload))
+        + tag
+        + payload
+        + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    )
+
+
+def _encode_png_8bit(width: int, height: int, components: int, data: bytes) -> bytes | None:
+    """把 PDF 的 8-bit Gray/RGB 原始像素编码为 PNG（纯 Python，无 Pillow）。"""
+    import struct
+    import zlib
+
+    if components == 4:
+        # CMYK -> RGB 的简单降级；不做色彩管理。
+        rgb = bytearray(width * height * 3)
+        for i in range(width * height):
+            c, m, y, k = data[i * 4 : i * 4 + 4]
+            rgb[i * 3] = 255 - min(255, c + k)
+            rgb[i * 3 + 1] = 255 - min(255, m + k)
+            rgb[i * 3 + 2] = 255 - min(255, y + k)
+        data = bytes(rgb)
+        components = 3
+    if components not in (1, 3):
+        return None
+    stride = width * components
+    if len(data) < stride * height:
+        return None
+    raw = b"".join(b"\x00" + data[y * stride : (y + 1) * stride] for y in range(height))
+    color_type = 0 if components == 1 else 2
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", zlib.compress(raw, 6))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def _pdf_image_components(obj) -> int:
+    """从 /ColorSpace 推断 8-bit 图像的通道数；不支持则 0。"""
+    cs = obj.get("/ColorSpace")
+    if hasattr(cs, "get_object"):
+        cs = cs.get_object()
+    if isinstance(cs, list) and cs:
+        kind = str(cs[0])
+        if kind == "/ICCBased" and len(cs) > 1:
+            prof = cs[1]
+            prof = prof.get_object() if hasattr(prof, "get_object") else prof
+            try:
+                return int(prof.get("/N") or 0)
+            except Exception:  # noqa: BLE001
+                return 0
+        if kind == "/DeviceRGB":
+            return 3
+        if kind == "/DeviceGray":
+            return 1
+        if kind == "/DeviceCMYK":
+            return 4
+        return 0
+    text = str(cs)
+    if text == "/DeviceRGB":
+        return 3
+    if text == "/DeviceGray":
+        return 1
+    if text == "/DeviceCMYK":
+        return 4
+    return 0
+
+
+def _extract_pdf_images_ios(content: bytes, *, min_size: int = 32) -> dict[int, list[dict]]:
+    """iOS PDF 内嵌图片：pypdf 纯 Python 提取（不经 PDFKit / Pillow）。
+
+    支持 DCTDecode(JPEG) 与 8-bit Gray/RGB/CMYK(Flate/无滤镜) 的原始像素，
+    输出与桌面/Android 相同结构 ``{page: [{data, ext, width, height, y}]}``。
+    y 坐标无法从 pypdf 稳定取得，固定 0.0（与 Android 一致）。
+    不支持 JPX/JBIG2/Indexed/其它色彩模式或 1/2/4-bit；会 warning 而不是静默丢。
+    """
+    from io import BytesIO
+
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(BytesIO(content))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("iOS PDF 图片：pypdf 无法打开 PDF（%s），本次跳过内嵌图片", exc)
+        return {}
+
+    out: dict[int, list[dict]] = {}
+    unsupported = 0
+    failed = 0
+    extracted = 0
+    for page_no, page in enumerate(reader.pages, 1):
+        try:
+            resources = page.get("/Resources")
+            resources = resources.get_object() if resources is not None and hasattr(resources, "get_object") else resources
+            xobjects = resources.get("/XObject") if resources else None
+            xobjects = xobjects.get_object() if xobjects is not None and hasattr(xobjects, "get_object") else xobjects
+        except Exception:  # noqa: BLE001
+            xobjects = None
+        if not xobjects:
+            continue
+        items: list[dict] = []
+        for _name, ref in xobjects.items():
+            try:
+                obj = ref.get_object() if hasattr(ref, "get_object") else ref
+                if str(obj.get("/Subtype")) != "/Image":
+                    continue
+                width = int(obj.get("/Width") or 0)
+                height = int(obj.get("/Height") or 0)
+                if width < min_size or height < min_size:
+                    continue
+                bits = int(obj.get("/BitsPerComponent") or 8)
+                flt = obj.get("/Filter")
+                if hasattr(flt, "get_object"):
+                    flt = flt.get_object()
+                filters = [str(x) for x in (flt if isinstance(flt, list) else [flt] if flt is not None else [])]
+                data: bytes | None = None
+                ext = "png"
+                if "/DCTDecode" in filters:
+                    data = obj.get_data()
+                    if not data.startswith(b"\xff\xd8"):
+                        failed += 1
+                        continue
+                    ext = "jpg"
+                elif "/JPXDecode" in filters or "/JBIG2Decode" in filters:
+                    unsupported += 1
+                    continue
+                else:
+                    if bits != 8:
+                        unsupported += 1
+                        continue
+                    comps = _pdf_image_components(obj)
+                    if comps == 0:
+                        unsupported += 1
+                        continue
+                    raw = obj.get_data()
+                    data = _encode_png_8bit(width, height, comps, raw)
+                    if data is None:
+                        if comps not in (1, 3, 4):
+                            unsupported += 1
+                        else:
+                            failed += 1
+                        continue
+                items.append({"data": data, "ext": ext, "width": width, "height": height, "y": 0.0})
+                extracted += 1
+            except Exception:  # noqa: BLE001 - 单张坏图不影响整页
+                failed += 1
+                continue
+        if items:
+            out[page_no] = items
+    if unsupported or failed:
+        logger.warning(
+            "iOS PDF 图片：pypdf 提取 %d 张，跳过 %d 张不支持的编码/色彩模式、%d 张失败"
+            "（未使用 PDFKit；JPX/JBIG2/Indexed/非 8-bit 等不支持）",
+            extracted, unsupported, failed,
+        )
+    elif extracted:
+        logger.info("iOS PDF 图片：pypdf 纯 Python 提取 %d 张（未使用 PDFKit，y=0）", extracted)
+    return out
+
+
 def extract_pdf_images(content: bytes, *, min_size: int = 32) -> dict[int, list[dict]]:
     """提取 PDF 内嵌图片：``{页码(1 基): [{data, ext, width, height, y}]}``。
 
@@ -367,12 +638,14 @@ def extract_pdf_images(content: bytes, *, min_size: int = 32) -> dict[int, list[
     Android 上没有 PyMuPDF（C 扩展装不了），改调 Kotlin 侧的 PDFBox
     （[`_extract_pdf_images_android`]），返回结构与这里完全一致。
     """
-    from ..core.paths import is_android
+    from ..core.paths import is_android, is_ios
 
     if is_android():
         # PyMuPDF 装不上；pdfminer.six 虽然纯 Python 能跑，但提不到图
         # （实测 480 页的书：PyMuPDF 168 张，pdfminer 0 张）。走 PDFBox。
         return _extract_pdf_images_android(content, min_size=min_size)
+    if is_ios():
+        return _extract_pdf_images_ios(content, min_size=min_size)
 
     import fitz
 

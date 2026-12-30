@@ -16,7 +16,24 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import numpy as np
+class _LazyNumpy:
+    """Defer numpy until ASR audio processing actually runs.
+
+    English listening imports asr at plugin-load time; on iOS FTS-only startup no
+    numpy is needed, so this keeps the native wheel out of the boot path.
+    """
+
+    _module = None
+
+    def __getattr__(self, name):
+        if self._module is None:
+            import numpy as _numpy
+
+            self._module = _numpy
+        return getattr(self._module, name)
+
+
+np = _LazyNumpy()
 
 logger = logging.getLogger(__name__)
 

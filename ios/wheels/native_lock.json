@@ -1,0 +1,141 @@
+{
+  "sqlalchemy-2.0.49": {
+    "version": "2.0.49",
+    "source": "PySwift",
+    "files": [
+      {
+        "filename": "sqlalchemy-2.0.49-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://api.anaconda.org/download/PySwift/SQLAlchemy/2.0.49/sqlalchemy-2.0.49-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "6faf10a61c8d0d9250137b3aa776d6dab98bdd1a929f945b5d83ddd745bf83d4",
+        "size": 2190128
+      },
+      {
+        "filename": "sqlalchemy-2.0.49-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://api.anaconda.org/download/PySwift/SQLAlchemy/2.0.49/sqlalchemy-2.0.49-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "51ee2526a9eebdec07c9a6d1a00f387bb1f83c15aa049cb46590efb689004eb6",
+        "size": 2200631
+      }
+    ]
+  },
+  "greenlet-3.5.1": {
+    "version": "3.5.1",
+    "source": "PySwift",
+    "files": [
+      {
+        "filename": "greenlet-3.5.1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://api.anaconda.org/download/PySwift/greenlet/3.5.1/greenlet-3.5.1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "93397e3c0522c16c89652e8f9604ba687bd045ac86342b2d5be3430eeb6f073f",
+        "size": 238993
+      },
+      {
+        "filename": "greenlet-3.5.1-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://api.anaconda.org/download/PySwift/greenlet/3.5.1/greenlet-3.5.1-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "c90f923bf71508e9ead74dfdb00c3257411cb87271f788e1dd7164262e1ed7bb",
+        "size": 239917
+      }
+    ]
+  },
+  "numpy-2.4.6": {
+    "version": "2.4.6",
+    "source": "PySwift",
+    "files": [
+      {
+        "filename": "numpy-2.4.6-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://api.anaconda.org/download/PySwift/numpy/2.4.6/numpy-2.4.6-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "b7eb6fc174c88a035c2ac884133e77dad3b1d7182ae4b64c11c0b74a33d7cb44",
+        "size": 6386321
+      },
+      {
+        "filename": "numpy-2.4.6-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://api.anaconda.org/download/PySwift/numpy/2.4.6/numpy-2.4.6-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "1f633e6d7874406ebf03c393a9237fafb5d82b5d50fb0b3b0c870ea96d7d25c5",
+        "size": 8096599
+      }
+    ]
+  },
+  "cryptography-48.0.0": {
+    "version": "48.0.0",
+    "source": "PySwift",
+    "files": [
+      {
+        "filename": "cryptography-48.0.0-cp313-abi3-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://api.anaconda.org/download/PySwift/cryptography/48.0.0/cryptography-48.0.0-cp313-abi3-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "3a01b1dca60e4cb56c8106e63dc8b8442cc83565c7bfff7f4df21324a748f15f",
+        "size": 3105184
+      },
+      {
+        "filename": "cryptography-48.0.0-cp313-abi3-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://api.anaconda.org/download/PySwift/cryptography/48.0.0/cryptography-48.0.0-cp313-abi3-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "d92b088e738464cb61056f6f837138b50a5a532f1e484252f74cf7fb349bee69",
+        "size": 3236312
+      }
+    ]
+  },
+  "cffi-2.0.0": {
+    "version": "2.0.0",
+    "source": "PySwift",
+    "files": [
+      {
+        "filename": "cffi-2.0.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://api.anaconda.org/download/PySwift/cffi/2.0.0/cffi-2.0.0-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "1940e12bb01f1ceb8b51a151eb28ca9d6159187ec793c92319bfcfc2fa85accd",
+        "size": 190704
+      },
+      {
+        "filename": "cffi-2.0.0-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://api.anaconda.org/download/PySwift/cffi/2.0.0/cffi-2.0.0-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "d341b093d27e16475e8a8ebb7adcb4610febfc0354168d9653967721e57143f6",
+        "size": 191494
+      }
+    ]
+  },
+  "markupsafe-3.0.4": {
+    "version": "3.0.4",
+    "source": "PyPI",
+    "files": [
+      {
+        "filename": "markupsafe-3.0.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://files.pythonhosted.org/packages/11/af/1a141081b905036ee904ec4bd945e1f70b4e1b32d33c4e59e8cf1d58b247/markupsafe-3.0.4-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "6bd9e1788e15bfcf6a9082de42e30387e7b85d211ab21e57a939bb8cfaaf8d96",
+        "size": 11583
+      },
+      {
+        "filename": "markupsafe-3.0.4-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://files.pythonhosted.org/packages/ed/85/ea548dc013962eb73653124bc595635fbf9e0fa41d1f181a967ccb784dfb/markupsafe-3.0.4-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "7a83aa6e4805df46fed18e989d3d16f86ef60cb50bbc8d9ce3a6be89165fbf6e",
+        "size": 11443
+      }
+    ]
+  },
+  "pyyaml-6.0.5": {
+    "version": "6.0.5",
+    "source": "PyPI-sdist",
+    "pure_copy": true,
+    "files": [
+      {
+        "filename": "pyyaml-6.0.5.tar.gz",
+        "url": "https://files.pythonhosted.org/packages/e8/84/61687654a726c5a28b92f74c70745ee9bf769167e0222135399fe183abbe/pyyaml-6.0.5.tar.gz",
+        "sha256": "0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4",
+        "size": 139350
+      }
+    ]
+  },
+  "lxml-6.1.3": {
+    "version": "6.1.3",
+    "source": "Flet index (https://pypi.flet.dev/lxml/)",
+    "files": [
+      {
+        "filename": "lxml-6.1.3-1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "url": "https://pypi.flet.dev/-/ver_1k5Dks/lxml-6.1.3-1-cp313-cp313-ios_13_0_arm64_iphoneos.whl",
+        "sha256": "a70944470b9e9642a2f9259b2788fe65a9c3b6d9c1509ad6edf02f354d7dd795",
+        "size": 2868751
+      },
+      {
+        "filename": "lxml-6.1.3-1-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "url": "https://pypi.flet.dev/-/ver_6kd94/lxml-6.1.3-1-cp313-cp313-ios_13_0_x86_64_iphonesimulator.whl",
+        "sha256": "fc93593b8a5f6cb8edc1f7cf6a0761891cf160d95fa3e0f187008256f9f37297",
+        "size": 3075839
+      }
+    ]
+  }
+}
