@@ -75,18 +75,39 @@ export function EnglishReviewPage() {
   const [newLimit, setNewLimit] = useState(20)
   const [settingsBusy, setSettingsBusy] = useState(false)
   const gradingRef = useRef(false)
+  const requestId = useRef(0)
+  const touched = useRef(false)
+  const [syncPending, setSyncPending] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const sync = useCallback(async () => {
+    // The host keeps an offline outbox and also retries on login and periodically.
+    try {
+      setSyncing(true)
+      const result = await request<{ push: { ok: boolean }; pull: { ok: boolean } }>(
+        "POST", "/api/v1/system/plugins/data/sync", {},
+      )
+      setSyncPending(!result.push.ok || !result.pull.ok)
+    } catch {
+      setSyncPending(true)
+    } finally {
+      setSyncing(false)
+    }
+  }, [])
 
   const selected = useMemo(
     () => decks.find((deck) => deck.id === selectedId) ?? null,
     [decks, selectedId],
   )
 
-  const loadDecks = useCallback(async () => {
+  const loadDecks = useCallback(async (restore = false) => {
     try {
-      const res = await request<{ decks: Deck[] }>("GET", "/api/v1/plugins/english/decks")
+      const res = await request<{ decks: Deck[]; selected_deck?: string }>("GET", "/api/v1/plugins/english/decks")
       const next = res.decks ?? []
       setDecks(next)
-      setSelectedId((current) => current || next[0]?.id || "")
+      const saved = next.find((d) => d.id === res.selected_deck)?.id
+      const preferred = saved || next[0]?.id || ""
+      setSelectedId((current) => (restore && !touched.current ? preferred : current || preferred))
+      return preferred
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "加载词表失败")
     } finally {
@@ -143,6 +164,7 @@ export function EnglishReviewPage() {
         { title },
       )
       await loadDecks()
+      touched.current = true
       setSelectedId(res.deck_id)
       setCreateOpen(false)
       setNewTitle("")
@@ -178,6 +200,7 @@ export function EnglishReviewPage() {
 
   const loadNext = useCallback(async (deckId: string) => {
     if (!deckId) return
+    const id = ++requestId.current
     setLoadingCard(true)
     setError("")
     try {
@@ -185,6 +208,7 @@ export function EnglishReviewPage() {
         "GET",
         `/api/v1/plugins/english/review/next?deck=${encodeURIComponent(deckId)}`,
       )
+      if (id !== requestId.current) return
       setCard(res.card)
       setCounts({
         total: res.total,
@@ -207,23 +231,36 @@ export function EnglishReviewPage() {
         ),
       )
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "取下一张卡失败")
+      if (id === requestId.current) setError(err instanceof Error ? err.message : "取下一张卡失败")
     } finally {
-      setLoadingCard(false)
+      if (id === requestId.current) setLoadingCard(false)
     }
   }, [])
 
   useEffect(() => {
-    void loadDecks()
-  }, [loadDecks])
+    let disposed = false
+    const refresh = async () => {
+      await sync()
+      if (disposed || gradingRef.current) return
+      const preferred = await loadDecks(true)
+      if (!disposed && !touched.current && preferred) void loadNext(preferred)
+    }
+    void loadDecks().then(() => { if (!disposed) void refresh() })
+    window.addEventListener("focus", refresh)
+    return () => {
+      disposed = true
+      window.removeEventListener("focus", refresh)
+    }
+  }, [loadDecks, loadNext, sync])
 
   useEffect(() => {
-    if (selectedId) void loadNext(selectedId)
+    if (selectedId) { setCard(null); void loadNext(selectedId) }
   }, [selectedId, loadNext])
 
   const grade = useCallback(
     async (rating: string) => {
-      if (!card || gradingRef.current) return
+      if (!card || gradingRef.current || loadingCard || card.deck_id !== selectedId) return
+      touched.current = true
       gradingRef.current = true
       setGrading(rating)
       try {
@@ -240,7 +277,7 @@ export function EnglishReviewPage() {
         setGrading("")
       }
     },
-    [card, loadNext],
+    [card, loadNext, loadingCard, selectedId],
   )
 
   // 空格显示答案，1~4 评分
@@ -251,7 +288,7 @@ export function EnglishReviewPage() {
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return
       if (event.code === "Space") {
         event.preventDefault()
-        if (!revealed) setRevealed(true)
+        if (!revealed) { touched.current = true; setRevealed(true) }
         return
       }
       if (revealed && ["1", "2", "3", "4"].includes(event.key)) {
@@ -295,7 +332,13 @@ export function EnglishReviewPage() {
                 <button
                   key={deck.id}
                   type="button"
-                  onClick={() => setSelectedId(deck.id)}
+                  disabled={Boolean(grading)}
+                  onClick={() => {
+                    touched.current = true
+                    setSelectedId(deck.id)
+                    void request("POST", "/api/v1/plugins/english/review/select", { deck_id: deck.id })
+                      .catch(() => setError("保存词书选择失败"))
+                  }}
                   className={cn(
                     "w-full rounded-xl px-3 py-2.5 text-left transition-colors",
                     active ? "bg-sea-subtle text-sea" : "text-ink-soft hover:bg-paper-2 hover:text-ink",
@@ -330,18 +373,23 @@ export function EnglishReviewPage() {
           <div>
             <p className="text-small font-semibold text-ink">{selected?.title || "背单词"}</p>
             <p className="mt-0.5 text-caption text-ink-tertiary">
-              今日已复习 {counts?.reviewed_today ?? 0} · 待复习 {counts?.due ?? 0} · 新词{" "}
+              已学 {(counts?.total ?? 0) - (counts?.new_total ?? 0)}/{counts?.total ?? 0} · 今日已复习 {counts?.reviewed_today ?? 0} · 待复习 {counts?.due ?? 0} · 新词{" "}
               {counts?.new_total ?? 0}
             </p>
           </div>
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => selectedId && void loadNext(selectedId)}
-            disabled={loadingCard}
+            onClick={async () => {
+              touched.current = true
+              await sync()
+              await loadDecks()
+              if (selectedId) await loadNext(selectedId)
+            }}
+            disabled={loadingCard || syncing || Boolean(grading)}
           >
             <RotateCcw className={cn("h-3.5 w-3.5", loadingCard && "animate-spin")} />
-            换一张
+            {syncing ? "同步中…" : "同步进度"}
           </Button>
           {selected && selected.builtin === false ? (
             <Button size="sm" variant="secondary" onClick={() => setAddOpen(true)}>
@@ -351,6 +399,11 @@ export function EnglishReviewPage() {
           ) : null}
         </div>
 
+        {syncPending && (
+          <p role="status" className="mx-4 mt-2 text-caption text-ink-tertiary">
+            云端同步未完成，可继续在本机学习。请登录同一账号并联网后重试。
+          </p>
+        )}
         {error ? (
           <p className="mx-4 mt-3 rounded-lg bg-danger/10 px-3 py-2 text-caption text-danger">{error}</p>
         ) : null}
@@ -416,7 +469,7 @@ export function EnglishReviewPage() {
               ) : (
                 <button
                   type="button"
-                  onClick={() => setRevealed(true)}
+                  onClick={() => { touched.current = true; setRevealed(true) }}
                   className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-line px-4 py-3 text-small text-ink-soft transition-colors hover:border-sea/40 hover:bg-sea-subtle/40"
                 >
                   <Eye className="h-4 w-4" />

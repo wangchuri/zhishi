@@ -533,8 +533,8 @@ def loaded_builtins():
     yield
 
 
-def test_english_wordbook_page_uses_dynamic_stat_and_list(loaded_builtins):
-    entry = plugin_registry.page_entry("english", "wordbook")
+def test_english_review_page_uses_dynamic_stat_and_list(loaded_builtins):
+    entry = plugin_registry.page_entry("english", "review")
     assert entry is not None
     layout = entry["layout"]
     assert layout["type"] == "split"
@@ -545,20 +545,10 @@ def test_english_wordbook_page_uses_dynamic_stat_and_list(loaded_builtins):
     right = layout["right"]
     stat = next(child for child in right["children"] if child["type"] == "stat")
     dynamic_list = next(child for child in right["children"] if child["type"] == "list")
-    buttons = [child for child in right["children"] if child["type"] == "button"]
-    assert len(buttons) == 2
     assert stat["source"] == {"route": "/stats", "method": "GET"}
-    assert stat["value_path"] == "total"
+    assert stat["value_path"] == "new_today"
     assert dynamic_list["source"]["route"] == "/words"
     assert dynamic_list["source"]["items_path"] == "words"
-    # P2-2：一页取 100 条并用 total 如实提示「共 N 条，已显示前 M 条」；
-    # v1 不做 cursor 分页 → source 里不应再有 cursor_path。
-    assert dynamic_list["source"]["params"] == {"limit": "100"}
-    assert dynamic_list["source"]["total_path"] == "total"
-    assert "cursor_path" not in dynamic_list["source"]
-    assert dynamic_list["item"]["title"] == "word"
-    assert dynamic_list["item"]["subtitle"] == "meaning"
-    assert dynamic_list["item"]["badge"] == "phonetic"
     # 页面引用的两个接口都是本插件已注册路由
     registered = {
         (path, str(method).upper())

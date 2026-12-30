@@ -14,6 +14,9 @@ def build_routes(api) -> list[tuple[str, Callable, tuple[str, ...]]]:
     def next_card(deck: str = "cet4") -> dict[str, Any]:
         return review_store.next_card(api, deck)
 
+    def select_deck(body: dict) -> dict:
+        return review_store.select_deck(api, str(body.get("deck_id") or ""))
+
     def grade_card(body: dict) -> dict[str, Any]:
         return review_store.grade(
             api,
@@ -49,6 +52,7 @@ def build_routes(api) -> list[tuple[str, Callable, tuple[str, ...]]]:
         ("/decks", list_decks, ("GET",)),
         ("/decks", create_deck, ("POST",)),
         ("/review/next", next_card, ("GET",)),
+        ("/review/select", select_deck, ("POST",)),
         ("/review/grade", grade_card, ("POST",)),
         ("/review/add", add_card, ("POST",)),
         ("/review/settings", get_settings, ("GET",)),
