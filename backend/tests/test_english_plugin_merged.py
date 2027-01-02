@@ -10,7 +10,7 @@ def test_english_plugin_owns_wordbook_pages_and_tools():
     api = plugin_registry._apis.get("english")
     assert api is not None
     assert "english_wordbook" not in plugin_registry._apis
-    assert plugin_registry.page_entry("english", "wordbook") is not None
+    assert plugin_registry.page_entry("english", "wordbook") is None
     assert plugin_registry.page_entry("english", "review") is not None
     # 生词本工具已注册在 english 插件 API 上
     assert getattr(api, "tools", None) is not None

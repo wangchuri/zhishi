@@ -83,6 +83,8 @@ hiddenimports = [
     "src.plugins.builtin.english.wordbook.routes",
     "src.plugins.builtin.english.wordbook.review_routes",
     "src.plugins.builtin.english.wordbook.review_store",
+    "src.plugins.builtin.english.wordbook.review_sync",
+    "fsrs",
     "src.plugins.builtin.english.wordbook.store",
     "src.plugins.builtin.english.wordbook.tools",
     "src.plugins.builtin.doc_demo",

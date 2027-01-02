@@ -15,6 +15,8 @@ from typing import Any
 
 from src.core.errors import AppError
 
+from . import review_sync
+
 DECK_DIR = Path(__file__).resolve().parent / "decks"
 DEFAULT_NEW_PER_DAY = 20
 DEFAULT_REVIEW_PER_DAY = 100
@@ -133,6 +135,7 @@ def _connect(api) -> sqlite3.Connection:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
     )
+    review_sync.init(conn)
     return conn
 
 
@@ -232,6 +235,7 @@ def decks(api) -> dict[str, Any]:
     conn = _connect(api)
     try:
         _ensure_seeded(api, conn)
+        review_sync.refresh(api, conn)
         out = []
         seen: set[str] = set()
         for deck in builtin_decks():
@@ -261,7 +265,19 @@ def decks(api) -> dict[str, Any]:
                     **counts,
                 }
             )
-        return {"decks": out, "ok": True}
+        return {"decks": out, "ok": True, "selected_deck": review_sync.meta(conn, "selected_deck")}
+    finally:
+        conn.close()
+
+
+def select_deck(api, deck_id: str) -> dict[str, Any]:
+    conn = _connect(api)
+    try:
+        _ensure_seeded(api, conn)
+        review_sync.select_deck(conn, _validate_deck(conn, deck_id))
+        conn.commit()
+        review_sync.flush(api, conn)
+        return {"ok": True}
     finally:
         conn.close()
 
@@ -372,7 +388,7 @@ def grade(api, *, deck_id: str, word: str, rating: str) -> dict[str, Any]:
                 value,
                 _iso(now),
                 json.dumps(fsrs_card.to_dict(), ensure_ascii=False),
-                _iso(now),
+                now.isoformat(timespec="microseconds"),
                 deck,
                 word,
             ),
@@ -384,7 +400,10 @@ def grade(api, *, deck_id: str, word: str, rating: str) -> dict[str, Any]:
             """,
             (deck, word, value, _iso(now), row["due_at"], _iso(next_due), was_new),
         )
+        review_sync.select_deck(conn, deck)
+        review_sync.queue_card(conn, deck, word)
         conn.commit()
+        review_sync.flush(api, conn)
         counts = _counts(conn, deck)
         return {"ok": True, "deck_id": deck, "word": word, "rating": value, "next_due": _iso(next_due), **counts}
     finally:
@@ -406,7 +425,10 @@ def create_deck(api, title: str) -> dict[str, Any]:
             "INSERT OR IGNORE INTO decks(id,title,short,builtin,created_at) VALUES(?,?,?,?,?)",
             (deck_id, name, name[:12], 0, now),
         )
+        review_sync.select_deck(conn, deck_id)
+        review_sync.queue_card(conn, deck_id)
         conn.commit()
+        review_sync.flush(api, conn)
         return {"ok": True, "deck_id": deck_id, "title": name}
     finally:
         conn.close()
@@ -433,7 +455,7 @@ def add_card(
         ).fetchone()
         if row is not None and row["builtin"]:
             raise AppError("内置词表不能直接添加单词", status_code=400, code="BUILTIN_DECK")
-        now = _iso(_now())
+        now = _now().isoformat(timespec="microseconds")
         conn.execute(
             """
             INSERT INTO cards(deck_id,word,phonetic,meaning,example,state,reps,lapses,ease,created_at,updated_at)
@@ -446,7 +468,9 @@ def add_card(
             """,
             (deck, value, phonetic[:80], meaning[:800], example[:1200], now, now),
         )
+        review_sync.queue_card(conn, deck, value)
         conn.commit()
+        review_sync.flush(api, conn)
         return {"ok": True, "deck_id": deck, "word": value}
     finally:
         conn.close()
